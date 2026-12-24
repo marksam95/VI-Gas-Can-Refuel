@@ -78,6 +78,8 @@ namespace {
     bool g_pending_give = false;
     uint32_t g_pending_give_ammo = 0;
     double g_pending_give_timer = 0.0;
+    bool g_drop_after_give = false;
+    double g_pending_drop_timer = 0.0;
 
     uintptr_t get_game_base() noexcept {
         if (g_image_base != 0) return g_image_base;
@@ -195,7 +197,7 @@ namespace {
         // The engine adds req.ammo_quantity on top of the existing 0x7E2CAA45 node balance!
         // Setting node = 1 and req.ammo_quantity = (ammo_quantity - 1) yields 1 + (N - 1) = N
         // while keeping the node non-zero so the engine auto-equips the gas can in hand.
-        uint32_t delta = (ammo_quantity > 1u) ? (ammo_quantity - 1u) : 0u;
+        uint32_t delta = (ammo_quantity > 1u) ? (ammo_quantity - 1u) : 1u;
         set_persistent_ammo_node(base, 1);
         bool ok = seh_submit_weapon_acquire(base, ped, kGasCanWeaponHash, delta, invalid_tx);
         return ok;
@@ -228,6 +230,12 @@ namespace {
             g_pending_give = false;
             g_pending_give_ammo = 0u;
         }
+    }
+
+    void drop_empty_gascan(const vise::game::NativeInvoker& inv, vise::NativeHandle ped) noexcept {
+        // Replace with 1-ammo (0%) gas can via transaction so native ammo pool drops to 0%, then drop it!
+        remove_and_queue_gascan(inv, ped, 1);
+        g_drop_after_give = true;
     }
 
     vise::NativeHandle find_nearest_vehicle(const vise::game::NativeInvoker& inv) noexcept {
@@ -328,12 +336,32 @@ namespace {
                     g_pending_give = false;
                     g_pending_give_ammo = 0u;
                     bool ok = submit_gascan_acquire(ped, qty);
+                    if (ok && g_drop_after_give) {
+                        g_drop_after_give = false;
+                        g_pending_drop_timer = 0.15;
+                    }
                     char log_buf[128]{};
                     std::snprintf(log_buf, sizeof(log_buf),
                         "[GasCanRefuel] submit_gascan_acquire(ammo=%u) -> %s",
                         qty, ok ? "OK" : "FAILED");
                     g_host.log(VISE_LOG_INFO, log_buf);
                 }
+            }
+            return;
+        }
+
+        if (g_pending_drop_timer > 0.0) {
+            g_pending_drop_timer -= dt_sec;
+            if (g_pending_drop_timer <= 0.0) {
+                g_pending_drop_timer = 0.0;
+                inv.call<vise::NativeHandle>(
+                    vise::natives::WEAPON::MAKE_PED_DROP_WEAPON,
+                    ped,
+                    true,
+                    static_cast<int32_t>(0),
+                    false,
+                    false
+                );
             }
             return;
         }
@@ -396,7 +424,7 @@ namespace {
                     return;
                 }
                 int32_t start_ammo = get_gascan_ammo_native(inv, ped);
-                if (start_ammo <= 0) {
+                if (start_ammo <= 10) {
                     set_interaction_text(inv, g_prompt_id, "GAS CAN EMPTY");
                     return;
                 }
@@ -418,8 +446,8 @@ namespace {
             if (g_tracked_can_liters <= 0.01) {
                 g_is_refueling = false;
                 g_tracked_can_liters = -1.0;
-                remove_and_queue_gascan(inv, ped, 0);
                 set_interaction_text(inv, g_prompt_id, "GAS CAN EMPTY");
+                drop_empty_gascan(inv, ped);
                 return;
             }
 
