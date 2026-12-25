@@ -313,6 +313,62 @@ namespace {
         g_ui_timer = 0.0;
     }
 
+    bool seh_array_contains_tag(uintptr_t arr, uint32_t target_tag) noexcept {
+        __try {
+            const uint32_t count = *reinterpret_cast<const uint32_t*>(arr + 0x08u);
+            const uint32_t cap = *reinterpret_cast<const uint32_t*>(arr + 0x0Cu);
+            const uint32_t stride = *reinterpret_cast<const uint32_t*>(arr + 0x10u);
+
+            if (count == 0u || count > cap || count > 256u || stride != sizeof(uint32_t) ||
+                !is_mem_readable(arr + 0x28u, static_cast<size_t>(count) * sizeof(uint32_t))) {
+                return false;
+            }
+
+            const auto* hashes = reinterpret_cast<const uint32_t*>(arr + 0x28u);
+            for (uint32_t i = 0u; i < count; ++i) {
+                if (hashes[i] == target_tag) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    bool is_electric_vehicle(const vise::game::NativeInvoker& inv, vise::NativeHandle veh) noexcept {
+        static vise::NativeHandle s_cached_veh{};
+        static bool s_cached_result = false;
+
+        if (s_cached_veh.lo == veh.lo && s_cached_veh.hi == veh.hi) {
+            return s_cached_result;
+        }
+
+        constexpr uint32_t kElectricTagHash = 0xFA032743u;
+        alignas(16) uint64_t buf[8]{};
+        inv.call<void>(vise::natives::VEHICLE::_GET_ALL_VEHICLE_TAGS, veh, buf);
+
+        const uintptr_t arr = static_cast<uintptr_t>(buf[0]);
+        bool is_elec = (arr >= 0x10000u && is_mem_readable(arr, 0x30u))
+            ? seh_array_contains_tag(arr, kElectricTagHash)
+            : false;
+
+        s_cached_veh = veh;
+        s_cached_result = is_elec;
+        return is_elec;
+    }
+
+
+
+
+
+
+
+
+
+
+
     void VISE_CALL on_tick(void*, double dt_sec) {
         const vise::game::NativeInvoker inv(g_host);
         if (!inv.ready()) return;
@@ -378,9 +434,10 @@ namespace {
             return;
         }
 
+
         float cap = 0.0f, lvl = 0.0f;
         inv.call<void>(vise::natives::VEHICLE::_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL, veh, &cap, &lvl);
-        if (cap <= 0.1f) {
+        if (cap <= 0.1f || is_electric_vehicle(inv, veh)) {
             cleanup_prompt(inv);
             return;
         }
