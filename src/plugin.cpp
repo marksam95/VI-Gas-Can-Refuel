@@ -14,6 +14,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+
 
 namespace {
 
@@ -34,9 +40,9 @@ namespace {
 
     constexpr float kGasCanCapacityLiters = 15.0f;
     constexpr float kGasCanMaxAmmo = 1000.0f;
-    constexpr float kPourRateLitersPerSec = 2.5f;
-    constexpr float kActivationRadiusM = 1.6f;
-    constexpr float kInteractDistanceM = 0.30f;
+    constexpr float kPourRateLitersPerSec = 0.5f;
+    constexpr float kActivationRadiusM = 2.8f;
+    constexpr float kInteractDistanceM = 0.90f;
 
     struct InventoryItemLayout {
         uint8_t pad[0x18];
@@ -63,6 +69,21 @@ namespace {
     static_assert(offsetof(WeaponAcquireRequest, ammo_quantity) == 0x74);
     static_assert(offsetof(WeaponAcquireRequest, flags) == 0x80);
     static_assert(sizeof(WeaponAcquireRequest) == 0x90);
+
+    struct FuelCapOverride {
+        float outward_nudge = 0.0f;
+        float offset_x = 0.0f;
+        float offset_y = 0.0f;
+        float offset_z = 0.0f;
+    };
+
+    std::unordered_map<uint64_t, FuelCapOverride> g_cap_overrides;
+    std::unordered_map<std::string, FuelCapOverride> g_cap_name_overrides;
+    std::filesystem::file_time_type g_overrides_last_write{};
+    bool g_overrides_loaded_once = false;
+    double g_overrides_poll_timer = 0.0;
+    uint32_t g_overrides_revision = 0u;
+    uint32_t g_prompt_revision = 0u;
 
     vise::Host g_host(nullptr);
     vise_handle_t g_tick{};
@@ -246,6 +267,109 @@ namespace {
         return {};
     }
 
+    std::filesystem::path get_overrides_file_path() {
+        HMODULE hMod = nullptr;
+        GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCSTR>(&get_overrides_file_path),
+            &hMod
+        );
+        char path_buf[MAX_PATH]{};
+        GetModuleFileNameA(hMod, path_buf, MAX_PATH);
+        std::filesystem::path p(path_buf);
+        return p.parent_path() / "GasCanRefuel_overrides.ini";
+    }
+
+    void poll_hot_reload_overrides(double dt_sec) {
+        g_overrides_poll_timer += dt_sec;
+        if (g_overrides_loaded_once && g_overrides_poll_timer < 1.0) {
+            return;
+        }
+        g_overrides_poll_timer = 0.0;
+
+        std::error_code ec;
+        const auto file_path = get_overrides_file_path();
+
+        if (!std::filesystem::exists(file_path, ec)) {
+            if (!g_overrides_loaded_once) {
+                std::ofstream out(file_path);
+                if (out.is_open()) {
+                    out << "# GasCanRefuel - Fuel cap position overrides (Hot-Reloadable)\n"
+                        << "# Format: <model_hash> = <outward_m> [, <dx>, <dy>, <dz>]\n"
+                        << "# Check vise.log for '[GasCanRefuel] Vehicle model: 0x...'\n";
+                }
+                g_overrides_loaded_once = true;
+            }
+            return;
+        }
+
+        auto write_time = std::filesystem::last_write_time(file_path, ec);
+        if (ec || (g_overrides_loaded_once && write_time == g_overrides_last_write)) {
+            return;
+        }
+
+        std::ifstream in(file_path);
+        if (!in.is_open()) return;
+
+        std::unordered_map<uint64_t, FuelCapOverride> parsed_hashes;
+        std::unordered_map<std::string, FuelCapOverride> parsed_names;
+        std::string line;
+        while (std::getline(in, line)) {
+            auto comment_pos = line.find_first_of("#;");
+            if (comment_pos != std::string::npos) line.erase(comment_pos);
+
+            auto eq_pos = line.find('=');
+            if (eq_pos == std::string::npos) continue;
+
+            std::string key_str = line.substr(0, eq_pos);
+            std::string val_str = line.substr(eq_pos + 1);
+
+            auto trim = [](std::string& s) {
+                size_t a = s.find_first_not_of(" \t\r\n");
+                size_t b = s.find_last_not_of(" \t\r\n");
+                s = (a == std::string::npos) ? "" : s.substr(a, b - a + 1);
+                };
+            trim(key_str);
+            trim(val_str);
+            if (key_str.empty() || val_str.empty()) continue;
+
+            FuelCapOverride ov{};
+            std::replace(val_str.begin(), val_str.end(), ',', ' ');
+            std::istringstream iss(val_str);
+            if (!(iss >> ov.outward_nudge)) continue;
+            if (iss >> ov.offset_x) {
+                iss >> ov.offset_y >> ov.offset_z;
+            }
+
+            if (key_str.size() > 2 && key_str[0] == '0' && (key_str[1] == 'x' || key_str[1] == 'X')) {
+                try {
+                    uint64_t model_hash = std::stoull(key_str, nullptr, 16);
+                    if (model_hash != 0u) {
+                        parsed_hashes[model_hash] = ov;
+                    }
+                }
+                catch (...) {}
+            }
+            else {
+                for (char& c : key_str) {
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                }
+                parsed_names[key_str] = ov;
+            }
+        }
+
+        g_cap_overrides = std::move(parsed_hashes);
+        g_cap_name_overrides = std::move(parsed_names);
+        g_overrides_last_write = write_time;
+        g_overrides_loaded_once = true;
+        ++g_overrides_revision;
+
+        char msg[128]{};
+        std::snprintf(msg, sizeof(msg), "[GasCanRefuel] Reloaded %zu vehicle cap override(s).",
+            g_cap_overrides.size() + g_cap_name_overrides.size());
+        g_host.log(VISE_LOG_INFO, msg);
+    }
+
     bool get_fuel_cap_location(const vise::game::NativeInvoker& inv, vise::NativeHandle veh,
         vise::Vec3& out_world, vise::Vec3& out_local) noexcept {
         int32_t bone_idx = inv.call<int32_t>(vise::natives::ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME, veh, kFuelCapBoneHash);
@@ -272,6 +396,50 @@ namespace {
         out_local.x = dx * rvec.x + dy * rvec.y + dz * rvec.z;
         out_local.y = dx * fvec.x + dy * fvec.y + dz * fvec.z;
         out_local.z = dx * uvec.x + dy * uvec.y + dz * uvec.z;
+
+        // Convert any name-based entries from GasCanRefuel_overrides.ini into model hashes
+        if (!g_cap_name_overrides.empty()) {
+            for (const auto& [name, ov] : g_cap_name_overrides) {
+                uint64_t h = inv.call<uint64_t>(vise::natives::MISC::GET_HASH_KEY, name.c_str());
+                if (h != 0u) {
+                    g_cap_overrides[h] = ov;
+                }
+            }
+            g_cap_name_overrides.clear();
+        }
+
+        uint64_t model = inv.call<uint64_t>(vise::natives::ENTITY::GET_ENTITY_MODEL, veh);
+
+        // Log each unique vehicle model hash once
+        static uint64_t s_last_logged_model = 0u;
+        if (model != 0u && model != s_last_logged_model) {
+            s_last_logged_model = model;
+            uint32_t label_hash = inv.call<uint32_t>(vise::natives::VEHICLE::GET_DISPLAY_NAME_FROM_VEHICLE_MODEL, model);
+            char buf[160]{};
+            std::snprintf(buf, sizeof(buf), "[GasCanRefuel] Vehicle model: 0x%016llX (label=0x%08X)",
+                static_cast<unsigned long long>(model), label_hash);
+            g_host.log(VISE_LOG_INFO, buf);
+        }
+
+        // Apply custom offset ONLY if this model is listed in GasCanRefuel_overrides.ini
+        auto it = g_cap_overrides.find(model);
+        if (it != g_cap_overrides.end()) {
+            const FuelCapOverride& ov = it->second;
+            float horiz_len = std::hypot(out_local.x, out_local.y);
+            if (horiz_len > 0.05f && std::abs(ov.outward_nudge) > 0.0001f) {
+                float scale = (horiz_len + ov.outward_nudge) / horiz_len;
+                out_local.x *= scale;
+                out_local.y *= scale;
+            }
+            out_local.x += ov.offset_x;
+            out_local.y += ov.offset_y;
+            out_local.z += ov.offset_z;
+
+            out_world.x = vpos.x + out_local.x * rvec.x + out_local.y * fvec.x + out_local.z * uvec.x;
+            out_world.y = vpos.y + out_local.x * rvec.y + out_local.y * fvec.y + out_local.z * uvec.y;
+            out_world.z = vpos.z + out_local.x * rvec.z + out_local.y * fvec.z + out_local.z * uvec.z;
+        }
+
         return true;
     }
 
@@ -373,6 +541,8 @@ namespace {
         const vise::game::NativeInvoker inv(g_host);
         if (!inv.ready()) return;
 
+        poll_hot_reload_overrides(dt_sec);
+
         auto ped = inv.call<vise::NativeHandle>(vise::natives::PLAYER::PLAYER_PED_ID);
         if (!ped.valid()) return;
 
@@ -434,7 +604,6 @@ namespace {
             return;
         }
 
-
         float cap = 0.0f, lvl = 0.0f;
         inv.call<void>(vise::natives::VEHICLE::_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL, veh, &cap, &lvl);
         if (cap <= 0.1f || is_electric_vehicle(inv, veh)) {
@@ -459,11 +628,12 @@ namespace {
         }
 
         bool prompt_valid = (g_prompt_id != 0) && inv.call<bool>(vise::natives::PLAYER::IS_PLAYER_CONTROL_ON, g_prompt_id);
-        if (!prompt_valid || g_prompt_veh.lo != veh.lo || g_prompt_veh.hi != veh.hi) {
+        if (!prompt_valid || g_prompt_veh.lo != veh.lo || g_prompt_veh.hi != veh.hi || g_prompt_revision != g_overrides_revision) {
             cleanup_prompt(inv);
             g_prompt_id = create_entity_prompt(inv, veh, cap_local, "REFUEL VEHICLE");
             if (g_prompt_id != 0) {
                 g_prompt_veh = veh;
+                g_prompt_revision = g_overrides_revision;
             }
             else {
                 return;
