@@ -41,8 +41,7 @@ namespace {
     constexpr float kGasCanCapacityLiters = 15.0f;
     constexpr float kGasCanMaxAmmo = 1000.0f;
     constexpr float kPourRateLitersPerSec = 0.5f;
-    constexpr float kActivationRadiusM = 2.8f;
-    constexpr float kInteractDistanceM = 0.90f;
+    constexpr float kActivationRadiusM = 0.8f;
 
     struct InventoryItemLayout {
         uint8_t pad[0x18];
@@ -451,19 +450,18 @@ namespace {
         inv.call_raw(kHashViseSetInteractionText, nc);
     }
 
-    int32_t create_entity_prompt(const vise::game::NativeInvoker& inv, vise::NativeHandle entity, vise::Vec3 offset, const char* text) noexcept {
+    int32_t create_world_prompt(const vise::game::NativeInvoker& inv, vise::Vec3 world_pos, const char* text) noexcept {
+        vise::NativeHandle null_ent{};
         vise::Vec3 zero{ 0.0f, 0.0f, 0.0f };
-        bool has_offset = (offset.x != 0.0f || offset.y != 0.0f || offset.z != 0.0f);
 
         int32_t id = inv.call<int32_t>(
             vise::natives::PLAYER::_REGISTER_STANDALONE_INTERACTION,
-            kPromptDefinition, zero, entity, offset, has_offset, false, 0, false
+            kPromptDefinition, world_pos, null_ent, zero, false, false, 0, false
         );
         if (id == 0) return 0;
 
         set_interaction_text(inv, id, text);
         inv.call<void>(vise::natives::PLAYER::_GRANT_INTERACTION, id);
-        inv.call<void>(vise::natives::PLAYER::_SET_PLAYER_ACTION_PROMPT_INTERACT_DISTANCE, id, kInteractDistanceM);
         return id;
     }
 
@@ -527,29 +525,7 @@ namespace {
         return is_elec;
     }
 
-
-
-
-
-
-
-
-
-
-
-    void VISE_CALL on_tick(void*, double dt_sec) {
-        const vise::game::NativeInvoker inv(g_host);
-        if (!inv.ready()) return;
-
-        poll_hot_reload_overrides(dt_sec);
-
-        auto ped = inv.call<vise::NativeHandle>(vise::natives::PLAYER::PLAYER_PED_ID);
-        if (!ped.valid()) return;
-
-        bool in_veh = inv.call<bool>(vise::natives::PED::IS_PED_IN_ANY_VEHICLE, ped, false);
-        uint32_t weapon = inv.call<uint32_t>(vise::natives::WEAPON::GET_SELECTED_PED_WEAPON, ped);
-
-        // Handle delayed weapon transaction spawn after old gas can removal completes
+    bool process_pending_gascan_actions(const vise::game::NativeInvoker& inv, vise::NativeHandle ped, bool in_veh, double dt_sec) noexcept {
         if (g_pending_give) {
             if (in_veh) {
                 g_pending_give = false;
@@ -567,143 +543,162 @@ namespace {
                         g_pending_drop_timer = 0.15;
                     }
                     char log_buf[128]{};
-                    std::snprintf(log_buf, sizeof(log_buf),
-                        "[GasCanRefuel] submit_gascan_acquire(ammo=%u) -> %s",
-                        qty, ok ? "OK" : "FAILED");
+                    std::snprintf(log_buf, sizeof(log_buf), "[GasCanRefuel] submit_gascan_acquire(ammo=%u) -> %s", qty, ok ? "OK" : "FAILED");
                     g_host.log(VISE_LOG_INFO, log_buf);
                 }
             }
-            return;
+            return true;
         }
 
         if (g_pending_drop_timer > 0.0) {
             g_pending_drop_timer -= dt_sec;
             if (g_pending_drop_timer <= 0.0) {
                 g_pending_drop_timer = 0.0;
-                inv.call<vise::NativeHandle>(
-                    vise::natives::WEAPON::MAKE_PED_DROP_WEAPON,
-                    ped,
-                    true,
-                    static_cast<int32_t>(0),
-                    false,
-                    false
-                );
+                inv.call<vise::NativeHandle>(vise::natives::WEAPON::MAKE_PED_DROP_WEAPON, ped, true, static_cast<int32_t>(0), false, false);
             }
-            return;
+            return true;
         }
 
-        if (in_veh || (!g_is_refueling && weapon != kGasCanWeaponHash)) {
-            cleanup_prompt(inv);
-            return;
-        }
+        return false;
+    }
 
-        auto ped_pos = inv.call<vise::Vec3>(vise::natives::ENTITY::GET_ENTITY_COORDS, ped, true);
-        auto veh = find_nearest_vehicle(inv);
-        if (!veh.valid()) {
-            cleanup_prompt(inv);
-            return;
-        }
+    bool resolve_refuel_context(const vise::game::NativeInvoker& inv, vise::NativeHandle ped, bool in_veh,
+        vise::NativeHandle& out_veh, vise::Vec3& out_cap_world, vise::Vec3& out_ped_pos, float& out_lvl, float& out_cap) {
+        uint32_t weapon = inv.call<uint32_t>(vise::natives::WEAPON::GET_SELECTED_PED_WEAPON, ped);
+        if (in_veh || (!g_is_refueling && weapon != kGasCanWeaponHash)) return false;
 
-        float cap = 0.0f, lvl = 0.0f;
-        inv.call<void>(vise::natives::VEHICLE::_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL, veh, &cap, &lvl);
-        if (cap <= 0.1f || is_electric_vehicle(inv, veh)) {
-            cleanup_prompt(inv);
-            return;
-        }
+        out_veh = find_nearest_vehicle(inv);
+        if (!out_veh.valid()) return false;
 
-        vise::Vec3 cap_world{}, cap_local{};
-        if (!get_fuel_cap_location(inv, veh, cap_world, cap_local)) {
-            cleanup_prompt(inv);
-            return;
-        }
+        inv.call<void>(vise::natives::VEHICLE::_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL, out_veh, &out_cap, &out_lvl);
+        if (out_cap <= 0.1f || is_electric_vehicle(inv, out_veh)) return false;
 
-        float dist_2d = std::hypot(ped_pos.x - cap_world.x, ped_pos.y - cap_world.y);
-        if (dist_2d > kActivationRadiusM) {
+        vise::Vec3 cap_local{};
+        if (!get_fuel_cap_location(inv, out_veh, out_cap_world, cap_local)) return false;
+
+        out_ped_pos = inv.call<vise::Vec3>(vise::natives::ENTITY::GET_ENTITY_COORDS, ped, true);
+        float dist_2d = std::hypot(out_ped_pos.x - out_cap_world.x, out_ped_pos.y - out_cap_world.y);
+
+        // Expand allowed horizontal radius automatically when the fuel cap is high off the ground
+        float vertical_diff = std::max(0.0f, out_cap_world.z - out_ped_pos.z);
+        float effective_radius = kActivationRadiusM + std::min(1.2f, vertical_diff * 0.50f);
+
+        if (dist_2d > effective_radius) {
             if (g_is_refueling) {
                 int64_t final_ammo = static_cast<int64_t>(std::llround((g_tracked_can_liters / kGasCanCapacityLiters) * kGasCanMaxAmmo));
                 remove_and_queue_gascan(inv, ped, final_ammo);
             }
+            return false;
+        }
+
+        return true;
+    }
+
+    bool sync_refuel_prompt(const vise::game::NativeInvoker& inv, vise::NativeHandle veh, vise::Vec3 cap_world) noexcept {
+        bool prompt_valid = (g_prompt_id != 0) && inv.call<bool>(vise::natives::PLAYER::IS_PLAYER_CONTROL_ON, g_prompt_id);
+        if (!prompt_valid || g_prompt_veh.lo != veh.lo || g_prompt_veh.hi != veh.hi || g_prompt_revision != g_overrides_revision) {
+            cleanup_prompt(inv);
+            g_prompt_id = create_world_prompt(inv, cap_world, "REFUEL VEHICLE");
+            if (g_prompt_id == 0) return false;
+            g_prompt_veh = veh;
+            g_prompt_revision = g_overrides_revision;
+        }
+        return true;
+    }
+
+    void handle_prompt_toggle(const vise::game::NativeInvoker& inv, vise::NativeHandle ped, vise::Vec3 cap_world, float lvl, float cap) noexcept {
+        bool completed = inv.call<bool>(vise::natives::PLAYER::_GET_HAS_INTERACTION_BEEN_COMPLETED, g_prompt_id);
+        bool just_pressed = completed && !g_was_pressed;
+        g_was_pressed = completed;
+        if (!just_pressed) return;
+
+        if (!g_is_refueling) {
+            if (lvl >= (cap - 0.05f)) {
+                set_interaction_text(inv, g_prompt_id, "TANK FULL");
+                return;
+            }
+            int32_t start_ammo = get_gascan_ammo_native(inv, ped);
+            if (start_ammo <= 10) {
+                set_interaction_text(inv, g_prompt_id, "GAS CAN EMPTY");
+                return;
+            }
+            g_tracked_can_liters = (static_cast<double>(start_ammo) / kGasCanMaxAmmo) * kGasCanCapacityLiters;
+            g_is_refueling = true;
+            g_ui_timer = 0.25;
+            inv.call<void>(vise::natives::TASK::TASK_TURN_PED_TO_FACE_COORD, ped, cap_world, 400);
+        }
+        else {
+            int64_t final_ammo = static_cast<int64_t>(std::llround((g_tracked_can_liters / kGasCanCapacityLiters) * kGasCanMaxAmmo));
+            g_is_refueling = false;
+            g_tracked_can_liters = -1.0;
+            remove_and_queue_gascan(inv, ped, final_ammo);
+            set_interaction_text(inv, g_prompt_id, "REFUEL VEHICLE");
+        }
+    }
+
+    void process_active_refueling(const vise::game::NativeInvoker& inv, vise::NativeHandle ped, vise::NativeHandle veh,
+        float lvl, float cap, double dt_sec) noexcept {
+        if (!g_is_refueling) return;
+
+        if (g_tracked_can_liters <= 0.01) {
+            g_is_refueling = false;
+            g_tracked_can_liters = -1.0;
+            set_interaction_text(inv, g_prompt_id, "GAS CAN EMPTY");
+            drop_empty_gascan(inv, ped);
+            return;
+        }
+
+        if (lvl >= (cap - 0.01f)) {
+            int64_t final_ammo = static_cast<int64_t>(std::llround((g_tracked_can_liters / kGasCanCapacityLiters) * kGasCanMaxAmmo));
+            g_is_refueling = false;
+            g_tracked_can_liters = -1.0;
+            remove_and_queue_gascan(inv, ped, final_ammo);
+            set_interaction_text(inv, g_prompt_id, "TANK FULL");
+            return;
+        }
+
+        double space_in_tank = static_cast<double>(cap - lvl);
+        double poured = std::min({ static_cast<double>(kPourRateLitersPerSec) * dt_sec, space_in_tank, g_tracked_can_liters });
+
+        float new_lvl = static_cast<float>(lvl + poured);
+        float new_frac = std::clamp(new_lvl / cap, 0.0f, 1.0f);
+        inv.call<void>(vise::natives::VEHICLE::_SET_PETROL_LEVEL_FRACTION, veh, new_frac);
+
+        g_tracked_can_liters = std::max(0.0, g_tracked_can_liters - poured);
+
+        g_ui_timer += dt_sec;
+        if (g_ui_timer >= 0.25) {
+            g_ui_timer = 0.0;
+            char label[96]{};
+            std::snprintf(label, sizeof(label), "STOP REFUELING (%.1f/%.1f L | CAN %.1f L)", new_lvl, cap, g_tracked_can_liters);
+            set_interaction_text(inv, g_prompt_id, label);
+        }
+    }
+
+    void VISE_CALL on_tick(void*, double dt_sec) {
+        const vise::game::NativeInvoker inv(g_host);
+        if (!inv.ready()) return;
+
+        poll_hot_reload_overrides(dt_sec);
+
+        auto ped = inv.call<vise::NativeHandle>(vise::natives::PLAYER::PLAYER_PED_ID);
+        if (!ped.valid()) return;
+
+        bool in_veh = inv.call<bool>(vise::natives::PED::IS_PED_IN_ANY_VEHICLE, ped, false);
+        if (process_pending_gascan_actions(inv, ped, in_veh, dt_sec)) return;
+
+        vise::NativeHandle veh{};
+        vise::Vec3 cap_world{}, ped_pos{};
+        float lvl = 0.0f, cap = 0.0f;
+        if (!resolve_refuel_context(inv, ped, in_veh, veh, cap_world, ped_pos, lvl, cap)) {
             cleanup_prompt(inv);
             return;
         }
 
-        bool prompt_valid = (g_prompt_id != 0) && inv.call<bool>(vise::natives::PLAYER::IS_PLAYER_CONTROL_ON, g_prompt_id);
-        if (!prompt_valid || g_prompt_veh.lo != veh.lo || g_prompt_veh.hi != veh.hi || g_prompt_revision != g_overrides_revision) {
-            cleanup_prompt(inv);
-            g_prompt_id = create_entity_prompt(inv, veh, cap_local, "REFUEL VEHICLE");
-            if (g_prompt_id != 0) {
-                g_prompt_veh = veh;
-                g_prompt_revision = g_overrides_revision;
-            }
-            else {
-                return;
-            }
-        }
+        if (!sync_refuel_prompt(inv, veh, cap_world)) return;
 
-        bool completed = inv.call<bool>(vise::natives::PLAYER::_GET_HAS_INTERACTION_BEEN_COMPLETED, g_prompt_id);
-        bool just_pressed = completed && !g_was_pressed;
-        g_was_pressed = completed;
-
-        if (just_pressed) {
-            if (!g_is_refueling) {
-                if (lvl >= (cap - 0.05f)) {
-                    set_interaction_text(inv, g_prompt_id, "TANK FULL");
-                    return;
-                }
-                int32_t start_ammo = get_gascan_ammo_native(inv, ped);
-                if (start_ammo <= 10) {
-                    set_interaction_text(inv, g_prompt_id, "GAS CAN EMPTY");
-                    return;
-                }
-                g_tracked_can_liters = (static_cast<double>(start_ammo) / kGasCanMaxAmmo) * kGasCanCapacityLiters;
-                g_is_refueling = true;
-                g_ui_timer = 0.25;
-                inv.call<void>(vise::natives::TASK::TASK_TURN_PED_TO_FACE_COORD, ped, cap_world, 400);
-            }
-            else {
-                int64_t final_ammo = static_cast<int64_t>(std::llround((g_tracked_can_liters / kGasCanCapacityLiters) * kGasCanMaxAmmo));
-                g_is_refueling = false;
-                g_tracked_can_liters = -1.0;
-                remove_and_queue_gascan(inv, ped, final_ammo);
-                set_interaction_text(inv, g_prompt_id, "REFUEL VEHICLE");
-            }
-        }
-
-        if (g_is_refueling) {
-            if (g_tracked_can_liters <= 0.01) {
-                g_is_refueling = false;
-                g_tracked_can_liters = -1.0;
-                set_interaction_text(inv, g_prompt_id, "GAS CAN EMPTY");
-                drop_empty_gascan(inv, ped);
-                return;
-            }
-
-            if (lvl >= (cap - 0.01f)) {
-                int64_t final_ammo = static_cast<int64_t>(std::llround((g_tracked_can_liters / kGasCanCapacityLiters) * kGasCanMaxAmmo));
-                g_is_refueling = false;
-                g_tracked_can_liters = -1.0;
-                remove_and_queue_gascan(inv, ped, final_ammo);
-                set_interaction_text(inv, g_prompt_id, "TANK FULL");
-                return;
-            }
-
-            double space_in_tank = static_cast<double>(cap - lvl);
-            double poured = std::min({ static_cast<double>(kPourRateLitersPerSec) * dt_sec, space_in_tank, g_tracked_can_liters });
-
-            float new_lvl = static_cast<float>(lvl + poured);
-            float new_frac = std::clamp(new_lvl / cap, 0.0f, 1.0f);
-            inv.call<void>(vise::natives::VEHICLE::_SET_PETROL_LEVEL_FRACTION, veh, new_frac);
-
-            g_tracked_can_liters = std::max(0.0, g_tracked_can_liters - poured);
-
-            g_ui_timer += dt_sec;
-            if (g_ui_timer >= 0.25) {
-                g_ui_timer = 0.0;
-                char label[96]{};
-                std::snprintf(label, sizeof(label), "STOP REFUELING (%.1f/%.1f L | CAN %.1f L)", new_lvl, cap, g_tracked_can_liters);
-                set_interaction_text(inv, g_prompt_id, label);
-            }
-        }
+        handle_prompt_toggle(inv, ped, cap_world, lvl, cap);
+        process_active_refueling(inv, ped, veh, lvl, cap, dt_sec);
     }
 
 } // namespace
