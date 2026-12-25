@@ -28,7 +28,14 @@ if(NOT TARGET vise::sdk_cpp)
     add_library(vise::sdk_cpp ALIAS vise_hook_mod_sdk_local)
 endif()
 
-add_library(cpp_hook_mod MODULE src/plugin.cpp)
+add_library(cpp_hook_mod MODULE
+    "src/plugin.cpp"
+    "src/gascan_inventory.cpp"
+    "src/vehicle_fuel.cpp"
+    "src/vehicle_refuel.cpp"
+    "src/prompt_ui.cpp"
+)
+
 target_include_directories(cpp_hook_mod PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../VISE/core/include")
 target_link_libraries(cpp_hook_mod PRIVATE vise::sdk_cpp)
 target_compile_features(cpp_hook_mod PRIVATE cxx_std_20)
