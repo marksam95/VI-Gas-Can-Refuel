@@ -41,7 +41,8 @@ namespace {
     constexpr float kGasCanCapacityLiters = 15.0f;
     constexpr float kGasCanMaxAmmo = 1000.0f;
     constexpr float kPourRateLitersPerSec = 0.5f;
-    constexpr float kActivationRadiusM = 0.8f;
+    constexpr float kDotVisibleRadiusM = 3.5f;
+    constexpr float kInteractRadiusM = 1.2f;
 
     struct InventoryItemLayout {
         uint8_t pad[0x18];
@@ -563,7 +564,8 @@ namespace {
     }
 
     bool resolve_refuel_context(const vise::game::NativeInvoker& inv, vise::NativeHandle ped, bool in_veh,
-        vise::NativeHandle& out_veh, vise::Vec3& out_cap_world, vise::Vec3& out_ped_pos, float& out_lvl, float& out_cap) {
+        vise::NativeHandle& out_veh, vise::Vec3& out_cap_world, bool& out_can_interact, float& out_lvl, float& out_cap) {
+        out_can_interact = false;
         uint32_t weapon = inv.call<uint32_t>(vise::natives::WEAPON::GET_SELECTED_PED_WEAPON, ped);
         if (in_veh || (!g_is_refueling && weapon != kGasCanWeaponHash)) return false;
 
@@ -576,14 +578,15 @@ namespace {
         vise::Vec3 cap_local{};
         if (!get_fuel_cap_location(inv, out_veh, out_cap_world, cap_local)) return false;
 
-        out_ped_pos = inv.call<vise::Vec3>(vise::natives::ENTITY::GET_ENTITY_COORDS, ped, true);
-        float dist_2d = std::hypot(out_ped_pos.x - out_cap_world.x, out_ped_pos.y - out_cap_world.y);
+        auto ped_pos = inv.call<vise::Vec3>(vise::natives::ENTITY::GET_ENTITY_COORDS, ped, true);
+        float dist_2d = std::hypot(ped_pos.x - out_cap_world.x, ped_pos.y - out_cap_world.y);
+        float vertical_diff = std::max(0.0f, out_cap_world.z - ped_pos.z);
+        float height_bonus = std::min(1.2f, vertical_diff * 0.50f);
 
-        // Expand allowed horizontal radius automatically when the fuel cap is high off the ground
-        float vertical_diff = std::max(0.0f, out_cap_world.z - out_ped_pos.z);
-        float effective_radius = kActivationRadiusM + std::min(1.2f, vertical_diff * 0.50f);
+        float effective_dot_radius = kDotVisibleRadiusM + height_bonus;
+        float effective_interact_radius = kInteractRadiusM + height_bonus;
 
-        if (dist_2d > effective_radius) {
+        if (dist_2d > effective_dot_radius) {
             if (g_is_refueling) {
                 int64_t final_ammo = static_cast<int64_t>(std::llround((g_tracked_can_liters / kGasCanCapacityLiters) * kGasCanMaxAmmo));
                 remove_and_queue_gascan(inv, ped, final_ammo);
@@ -591,10 +594,20 @@ namespace {
             return false;
         }
 
+        out_can_interact = (dist_2d <= effective_interact_radius);
+
+        // If the player walks outside the close interact radius while pouring, stop refueling
+        if (g_is_refueling && !out_can_interact) {
+            int64_t final_ammo = static_cast<int64_t>(std::llround((g_tracked_can_liters / kGasCanCapacityLiters) * kGasCanMaxAmmo));
+            g_is_refueling = false;
+            g_tracked_can_liters = -1.0;
+            remove_and_queue_gascan(inv, ped, final_ammo);
+        }
+
         return true;
     }
 
-    bool sync_refuel_prompt(const vise::game::NativeInvoker& inv, vise::NativeHandle veh, vise::Vec3 cap_world) noexcept {
+    bool sync_refuel_prompt(const vise::game::NativeInvoker& inv, vise::NativeHandle veh, vise::Vec3 cap_world, bool can_interact) noexcept {
         bool prompt_valid = (g_prompt_id != 0) && inv.call<bool>(vise::natives::PLAYER::IS_PLAYER_CONTROL_ON, g_prompt_id);
         if (!prompt_valid || g_prompt_veh.lo != veh.lo || g_prompt_veh.hi != veh.hi || g_prompt_revision != g_overrides_revision) {
             cleanup_prompt(inv);
@@ -603,14 +616,20 @@ namespace {
             g_prompt_veh = veh;
             g_prompt_revision = g_overrides_revision;
         }
+
+        // Keep the native interact radius tiny (0.01m) while out of close range so only the dot shows,
+        // then expand it to 2.5m once inside effective_interact_radius!
+        float native_range = can_interact ? 2.5f : 0.01f;
+        inv.call<void>(vise::natives::PLAYER::_SET_PLAYER_ACTION_PROMPT_INTERACT_DISTANCE, g_prompt_id, native_range);
         return true;
     }
 
-    void handle_prompt_toggle(const vise::game::NativeInvoker& inv, vise::NativeHandle ped, vise::Vec3 cap_world, float lvl, float cap) noexcept {
+    void handle_prompt_toggle(const vise::game::NativeInvoker& inv, vise::NativeHandle ped, vise::Vec3 cap_world,
+        bool can_interact, float lvl, float cap) noexcept {
         bool completed = inv.call<bool>(vise::natives::PLAYER::_GET_HAS_INTERACTION_BEEN_COMPLETED, g_prompt_id);
         bool just_pressed = completed && !g_was_pressed;
         g_was_pressed = completed;
-        if (!just_pressed) return;
+        if (!just_pressed || !can_interact) return;
 
         if (!g_is_refueling) {
             if (lvl >= (cap - 0.05f)) {
@@ -688,17 +707,17 @@ namespace {
         if (process_pending_gascan_actions(inv, ped, in_veh, dt_sec)) return;
 
         vise::NativeHandle veh{};
-        vise::Vec3 cap_world{}, ped_pos{};
+        vise::Vec3 cap_world{};
+        bool can_interact = false;
         float lvl = 0.0f, cap = 0.0f;
-        if (!resolve_refuel_context(inv, ped, in_veh, veh, cap_world, ped_pos, lvl, cap)) {
+        if (!resolve_refuel_context(inv, ped, in_veh, veh, cap_world, can_interact, lvl, cap)) {
             cleanup_prompt(inv);
             return;
         }
 
-        if (!sync_refuel_prompt(inv, veh, cap_world)) return;
+        if (!sync_refuel_prompt(inv, veh, cap_world, can_interact)) return;
 
-        handle_prompt_toggle(inv, ped, cap_world, lvl, cap);
-        process_active_refueling(inv, ped, veh, lvl, cap, dt_sec);
+        handle_prompt_toggle(inv, ped, cap_world, can_interact, lvl, cap);
     }
 
 } // namespace
