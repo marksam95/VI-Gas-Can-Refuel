@@ -75,9 +75,23 @@ namespace gascan {
             return nullptr;
         }
 
+        InventoryItemLayout* g_cached_ammo_node = nullptr;
+
         void set_persistent_ammo_node(uintptr_t base, int64_t qty) noexcept {
-            if (base == 0u || !is_mem_readable(base + kRvaLocalPlayerInventory, 8u)) return;
+            if (base == 0u) return;
             __try {
+                // Fast-path: check cached node pointer first (0 tree traversal, 0 VirtualQuery calls)
+                if (g_cached_ammo_node != nullptr) {
+                    uintptr_t node_addr = reinterpret_cast<uintptr_t>(g_cached_ammo_node);
+                    uintptr_t p_info = *reinterpret_cast<const uintptr_t*>(node_addr + 0x38u);
+                    if (p_info > 0x10000u && *reinterpret_cast<const uint32_t*>(p_info + 0x08u) == kGasCanAmmoItemHash) {
+                        g_cached_ammo_node->quantity = std::clamp<int64_t>(qty, 0, 1000);
+                        return;
+                    }
+                    g_cached_ammo_node = nullptr;
+                }
+
+                if (!is_mem_readable(base + kRvaLocalPlayerInventory, 8u)) return;
                 const auto get_local_inv = reinterpret_cast<uintptr_t(*)()>(base + kRvaLocalPlayerInventory);
                 uintptr_t inv = get_local_inv();
                 if (!inv || !is_mem_readable(inv, 0xE0u)) return;
@@ -85,12 +99,15 @@ namespace gascan {
                 const auto* roots = reinterpret_cast<const uintptr_t*>(inv + 0x70u);
                 for (int r = 0; r < 13; ++r) {
                     if (auto* found = scan_inv_node_safe(roots[r], kGasCanAmmoItemHash, 0)) {
+                        g_cached_ammo_node = found;
                         found->quantity = std::clamp<int64_t>(qty, 0, 1000);
                         return;
                     }
                 }
             }
-            __except (EXCEPTION_EXECUTE_HANDLER) {}
+            __except (EXCEPTION_EXECUTE_HANDLER) {
+                g_cached_ammo_node = nullptr;
+            }
         }
 
         bool seh_submit_weapon_acquire(uintptr_t base,
@@ -137,6 +154,7 @@ namespace gascan {
     void set_host(vise::Host host) noexcept {
         g_host = host;
         g_image_base = 0;
+        g_cached_ammo_node = nullptr;
     }
 
     uintptr_t get_game_base() noexcept {
