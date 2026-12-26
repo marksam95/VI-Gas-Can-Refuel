@@ -36,7 +36,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     gascan::set_host(api);
     gascan::set_vehicle_host(api);
     gascan::init_vehicle_refuel(api);
-    g_host.log(VISE_LOG_INFO, "[GasCanRefuel] C++ ASI plugin loaded (modular build).");
+    g_host.log(VISE_LOG_DEBUG, "[GasCanRefuel] ASI plugin loaded");
     return VISE_OK;
 }
 
