@@ -8,7 +8,6 @@ namespace gascan {
 
     constexpr uint32_t kGasCanWeaponHash = 0xA2FB1CAEu;
     constexpr uint32_t kGasCanAmmoItemHash = 0x7E2CAA45u;
-    constexpr float kGasCanCapacityLiters = 15.0f;
     constexpr float kGasCanMaxAmmo = 1000.0f;
 
     void set_host(vise::Host host) noexcept;
