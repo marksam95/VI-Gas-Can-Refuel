@@ -34,6 +34,7 @@ add_library(cpp_hook_mod MODULE
     "src/vehicle_fuel.cpp"
     "src/vehicle_refuel.cpp"
     "src/prompt_ui.cpp"
+    "src/mod_config.cpp"
 )
 
 target_include_directories(cpp_hook_mod PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../VISE/core/include")

@@ -1,4 +1,4 @@
-﻿
+﻿#include "mod_config.hpp"
 #include "gascan_inventory.hpp"
 #include "vehicle_fuel.hpp"
 #include "vehicle_refuel.hpp"
@@ -12,7 +12,7 @@ namespace {
         const vise::game::NativeInvoker inv(g_host);
         if (!inv.ready()) return;
 
-        gascan::poll_hot_reload_overrides(dt_sec);
+        gascan::poll_hot_reload_config(dt_sec);
 
         auto ped = inv.call<vise::NativeHandle>(vise::natives::PLAYER::PLAYER_PED_ID);
         if (!ped.valid()) return;
@@ -36,6 +36,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     gascan::set_host(api);
     gascan::set_vehicle_host(api);
     gascan::init_vehicle_refuel(api);
+    gascan::init_mod_config(api);
     g_host.log(VISE_LOG_DEBUG, "[GasCanRefuel] ASI plugin loaded");
     return VISE_OK;
 }
