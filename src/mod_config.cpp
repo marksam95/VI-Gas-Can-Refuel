@@ -150,6 +150,12 @@ namespace gascan {
                 << "UiUpdateIntervalSec = 0.25\n\n"
                 << "; Lock non-essential player inputs while refueling: 1 = enabled, 0 = disabled (default: 1)\n"
                 << "LockPlayerWhileRefueling = 1\n\n"
+                << "; Use alternate interact prompt key to avoid vehicle entry conflicts: 1 = alternate (0xC0B37A4C), 0 = default (0x86466347) (default: 1)\n"
+                << "AlternateKey = 1\n\n"
+                << "; Refuel control mode: 0 = single press toggle, 1 = hold to pour & release to stop (default: 0)\n"
+                << "HoldToRefuel = 0\n\n"
+                << "; Hold duration in milliseconds required to start pouring when HoldToRefuel = 1 (default: 550)\n"
+                << "HoldDurationMs = 550\n\n"
                 << "[FuelCapOverrides]\n"
                 << "; Fine-tune fuel cap position for specific vehicles\n"
                 << "; Format: <model_name_or_hex_hash> = <outward_m> [, <dx>, <dy>, <dz>]\n"
@@ -264,6 +270,15 @@ namespace gascan {
                     else if (key_low == "lockplayerwhilerefueling") {
                         parsed_cfg.lock_player_while_refueling = parse_bool_value(val_str, true);
                     }
+                    else if (key_low == "alternatekey") {
+                        parsed_cfg.alternate_key = parse_bool_value(val_str, true);
+                    }
+                    else if (key_low == "holdtorefuel") {
+                        parsed_cfg.hold_to_refuel = parse_bool_value(val_str, false);
+                    }
+                    else if (key_low == "holddurationms") {
+                        parsed_cfg.hold_duration_ms = std::clamp(std::stoi(val_str), 100, 10000);
+                    }
                 }
                 catch (...) {}
             }
@@ -304,14 +319,17 @@ namespace gascan {
         g_ini_loaded_once = true;
         ++g_config_revision;
 
-        char msg[192]{};
+        char msg[208]{};
         std::snprintf(msg, sizeof(msg),
-            "[GasCanRefuel] Config reloaded (cap=%.1fL, rate=%.2fL/s, dot=%.1fm, interact=%.1fm, lock=%d, overrides=%zu).",
+            "[GasCanRefuel] Config reloaded (cap=%.1fL, rate=%.2fL/s, dot=%.1fm, interact=%.1fm, lock=%d, altKey=%d, hold=%d/%dms, overrides=%zu).",
             g_config.gascan_capacity_liters,
             g_config.pour_rate_liters_per_sec,
             g_config.dot_visible_radius_m,
             g_config.interact_radius_m,
             g_config.lock_player_while_refueling ? 1 : 0,
+            g_config.alternate_key ? 1 : 0,
+            g_config.hold_to_refuel ? 1 : 0,
+            g_config.hold_duration_ms,
             g_cap_overrides.size());
         g_cfg_host.log(VISE_LOG_DEBUG, msg);
     }

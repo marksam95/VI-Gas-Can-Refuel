@@ -1,17 +1,18 @@
 # GasCanRefuel
 
-A gameplay mod for larp based **VISE** that lets you manually refuel vehicles using a Jerry Can, featuring real-time liter tracking, automatic fuel cap detection, and customizable vehicle overrides.
+A gameplay mod for larp based **VISE** that lets you manually refuel vehicles using a Jerry Can, featuring real-time liter tracking, automatic fuel cap detection, configurable control modes, and customizable vehicle overrides.
 
 ---
 
 ## Features
 
 - **Manual Jerry Can Refueling**: Walk up to any combustion vehicle while holding a Jerry Can (`WEAPON_PETROLCAN`) to interact directly with its fuel cap.
+- **Flexible Control Modes**: Choose between **Single Press Toggle** (press once to pour, press again to stop) or **Hold-to-Refuel** (hold to pour, release to stop), plus an **Alternate Interaction Key** option to avoid accidental vehicle entry.
 - **Real-Time Fuel & Can Tracking**: Live HUD prompt showing exact vehicle tank liters (`current / max L`) and remaining Jerry Can fuel (`L` and `%`).
 - **Smart Fuel Cap Detection**: Automatically locates the fuel cap bone across cars, trucks, vans, and motorcycles (with height-adjusted interaction radius for taller vehicles).
 - **Electric Vehicle Filter**: Automatically ignores electric vehicles that do not use petrol tanks.
 - **Safe Input Lock**: Disables weapon switching, dropping, firing, phone, and vehicle entry while pouring so the can cannot be lost or duplicated mid-refuel (camera look, map, and pause remain available).
-- **Unified Hot-Reloadable Config (`GasCanRefuel.ini`)**: Customize refueling rates, interaction distances, Jerry Can capacity, input lock, and per-vehicle fuel cap positions with live reload support.
+- **Unified Hot-Reloadable Config (`GasCanRefuel.ini`)**: Customize refueling rates, interaction distances, Jerry Can capacity, input lock, key binding, hold behavior, and per-vehicle fuel cap positions with live reload support.
 
 ---
 
@@ -33,8 +34,9 @@ A gameplay mod for larp based **VISE** that lets you manually refuel vehicles us
 ## Usage
 
 1. Equip a **Jerry Can** and approach a vehicle's fuel cap.
-2. When the **REFUEL VEHICLE** prompt appears near the fuel cap, press the interaction key to start pouring.
-3. Press the interaction key again (**STOP**) at any time to stop refueling and keep the remaining fuel in your Jerry Can.
+2. When the **REFUEL VEHICLE** prompt appears near the fuel cap:
+   - **Single Press Mode (`HoldToRefuel = 0`)**: Press the interaction key to start pouring, and press it again (**STOP**) at any time to stop and keep the remaining fuel in your Jerry Can.
+   - **Hold Mode (`HoldToRefuel = 1`)**: Hold the interaction key for `HoldDurationMs` to start pouring, and release the key at any time to stop.
 
 ---
 
@@ -61,6 +63,15 @@ UiUpdateIntervalSec = 0.25
 
 ; Lock non-essential player inputs while refueling: 1 = enabled, 0 = disabled (default: 1)
 LockPlayerWhileRefueling = 1
+
+; Use alternate interact prompt key to avoid vehicle entry conflicts: 1 = alternate (0xC0B37A4C), 0 = default (0x86466347) (default: 1)
+AlternateKey = 1
+
+; Refuel control mode: 0 = single press toggle, 1 = hold to pour & release to stop (default: 0)
+HoldToRefuel = 0
+
+; Hold duration in milliseconds required to start pouring when HoldToRefuel = 1 (default: 550)
+HoldDurationMs = 550
 
 [FuelCapOverrides]
 ; Fine-tune fuel cap position for specific vehicles

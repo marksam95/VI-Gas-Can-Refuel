@@ -1,9 +1,9 @@
 #include "prompt_ui.hpp"
+#include "mod_config.hpp"
 
 namespace gascan {
 
     namespace {
-        constexpr int32_t  kPromptDefinition = static_cast<int32_t>(0x86466347u);
         constexpr uint64_t kHashViseSetInteractionText = 0x5649534549505431ULL;
     }
 
@@ -18,10 +18,11 @@ namespace gascan {
     int32_t create_world_prompt(const vise::game::NativeInvoker& inv, vise::Vec3 world_pos, const char* text) noexcept {
         vise::NativeHandle null_ent{};
         vise::Vec3 zero{ 0.0f, 0.0f, 0.0f };
+        int32_t def = static_cast<int32_t>(get_mod_config().alternate_key) ? 0xC0B37A4C : 0x86466347;
 
         int32_t id = inv.call<int32_t>(
             vise::natives::PLAYER::_REGISTER_STANDALONE_INTERACTION,
-            kPromptDefinition, world_pos, null_ent, zero, false, false, 0, false
+            def, world_pos, null_ent, zero, false, false, 0, false
         );
         if (id == 0) return 0;
 

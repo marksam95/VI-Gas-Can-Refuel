@@ -12,6 +12,9 @@ namespace gascan {
         float interact_radius_m = 1.0f;
         double ui_update_interval_sec = 0.25;
         bool lock_player_while_refueling = true;
+        bool alternate_key = true;
+        bool hold_to_refuel = false;
+        int32_t hold_duration_ms = 550;
     };
 
     struct FuelCapOverride {
