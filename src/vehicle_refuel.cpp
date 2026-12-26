@@ -154,9 +154,6 @@ namespace gascan {
                             g_drop_after_give = false;
                             g_pending_drop_timer = 0.15;
                         }
-                        char log_buf[128]{};
-                        std::snprintf(log_buf, sizeof(log_buf), "[GasCanRefuel] submit_gascan_acquire(ammo=%u) -> %s", qty, ok ? "OK" : "FAILED");
-                        g_host.log(VISE_LOG_INFO, log_buf);
                     }
                 }
                 return true;
@@ -251,10 +248,7 @@ namespace gascan {
                     set_interaction_text(inv, g_prompt_id, "TANK FULL");
                     return;
                 }
-                auto t0 = std::chrono::high_resolution_clock::now();
                 int32_t start_ammo = get_gascan_ammo_native(inv, ped);
-                auto t1 = std::chrono::high_resolution_clock::now();
-
                 if (start_ammo <= 10) {
                     set_interaction_text(inv, g_prompt_id, "GAS CAN EMPTY");
                     return;
@@ -265,19 +259,8 @@ namespace gascan {
 
                 inv.call<void>(vise::natives::TASK::TASK_TURN_PED_TO_FACE_COORD, ped, cap_world, 250);
                 inv.call<void>(vise::natives::PED::_SET_FORCED_FACING_COORDS, ped, cap_world);
-                auto t2 = std::chrono::high_resolution_clock::now();
 
                 set_refuel_player_lock(inv, ped, true);
-                auto t3 = std::chrono::high_resolution_clock::now();
-
-                char st_buf[180]{};
-                std::snprintf(st_buf, sizeof(st_buf),
-                    "[StartPerf] ammo=%.2f ms | turn_face=%.2f ms | lock=%.2f ms",
-                    std::chrono::duration<double, std::milli>(t1 - t0).count(),
-                    std::chrono::duration<double, std::milli>(t2 - t1).count(),
-                    std::chrono::duration<double, std::milli>(t3 - t2).count());
-                g_host.log(VISE_LOG_INFO, st_buf);
-
             }
             else {
                 int64_t final_ammo = static_cast<int64_t>(std::llround((g_tracked_can_liters / kGasCanCapacityLiters) * kGasCanMaxAmmo));

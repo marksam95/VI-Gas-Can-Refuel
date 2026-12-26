@@ -176,7 +176,7 @@ namespace gascan {
         char msg[128]{};
         std::snprintf(msg, sizeof(msg), "[GasCanRefuel] Reloaded %zu vehicle cap override(s).",
             g_cap_overrides.size() + g_cap_name_overrides.size());
-        g_veh_host.log(VISE_LOG_INFO, msg);
+        g_veh_host.log(VISE_LOG_DEBUG, msg);
     }
 
     vise::NativeHandle find_nearest_vehicle(const vise::game::NativeInvoker& inv) noexcept {
@@ -254,7 +254,7 @@ namespace gascan {
             char buf[160]{};
             std::snprintf(buf, sizeof(buf), "[GasCanRefuel] Vehicle model: 0x%016llX (label=0x%08X)",
                 static_cast<unsigned long long>(model), label_hash);
-            g_veh_host.log(VISE_LOG_INFO, buf);
+            g_veh_host.log(VISE_LOG_DEBUG, buf);
         }
 
         auto it = g_cap_overrides.find(model);
