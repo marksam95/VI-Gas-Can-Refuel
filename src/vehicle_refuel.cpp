@@ -1,6 +1,6 @@
 #include "vehicle_refuel.hpp"
 #include "gascan_inventory.hpp"
-#include "mod_config.hpp"
+#include "config/mod_config.hpp"
 #include "prompt_ui.hpp"
 #include "vehicle_fuel.hpp"
 

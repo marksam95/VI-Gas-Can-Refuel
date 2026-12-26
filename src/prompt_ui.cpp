@@ -1,5 +1,5 @@
 #include "prompt_ui.hpp"
-#include "mod_config.hpp"
+#include "config/mod_config.hpp"
 
 namespace gascan {
 
