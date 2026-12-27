@@ -28,15 +28,36 @@ if(NOT TARGET vise::sdk_cpp)
     add_library(vise::sdk_cpp ALIAS vise_hook_mod_sdk_local)
 endif()
 
+file(GLOB GASCAN_LANG_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/lang/*.ini")
+set(GASCAN_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${GASCAN_GEN_DIR}")
+set(GASCAN_LOCALES_HEADER "${GASCAN_GEN_DIR}/embedded_locales.gen.hpp")
+
+set(GASCAN_HEADER_CONTENT "#pragma once\n#include <array>\n\nnamespace gascan {\n\nstruct EmbeddedLocale {\n    const char* code;\n    const char* ini_content;\n};\n\ninline constexpr std::array<EmbeddedLocale, ")
+list(LENGTH GASCAN_LANG_FILES GASCAN_LANG_COUNT)
+string(APPEND GASCAN_HEADER_CONTENT "${GASCAN_LANG_COUNT}> kEmbeddedLocales{{\n")
+
+foreach(LANG_FILE ${GASCAN_LANG_FILES})
+    get_filename_component(LANG_CODE "${LANG_FILE}" NAME_WE)
+    file(READ "${LANG_FILE}" LANG_TEXT)
+    string(APPEND GASCAN_HEADER_CONTENT "    {\"${LANG_CODE}\", R\"GASCAN_INI(\n${LANG_TEXT}\n)GASCAN_INI\"},\n")
+endforeach()
+
+string(APPEND GASCAN_HEADER_CONTENT "}};\n\n} // namespace gascan\n")
+file(WRITE "${GASCAN_LOCALES_HEADER}" "${GASCAN_HEADER_CONTENT}")
+
 add_library(cpp_hook_mod MODULE
     "src/plugin.cpp"
     "src/gascan_inventory.cpp"
     "src/vehicle_fuel.cpp"
     "src/vehicle_refuel.cpp"
     "src/prompt_ui.cpp"
-    "src/mod_config.cpp"
+    "src/config/mod_config.cpp"
+    "src/config/vise_menu.cpp"
+    "src/lang/_localization.cpp"
 )
 
+target_include_directories(cpp_hook_mod PRIVATE "${GASCAN_GEN_DIR}")
 target_include_directories(cpp_hook_mod PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../VISE/core/include")
 target_link_libraries(cpp_hook_mod PRIVATE vise::sdk_cpp)
 target_compile_features(cpp_hook_mod PRIVATE cxx_std_20)

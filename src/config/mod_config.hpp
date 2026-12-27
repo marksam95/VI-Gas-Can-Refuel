@@ -1,12 +1,14 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vise_game.hpp>
 
 namespace gascan {
 
     struct ModConfig {
-        double gascan_capacity_liters = 15;
+        std::string language = "auto";
+        double gascan_capacity_liters = 15.0;
         float pour_rate_liters_per_sec = 0.5f;
         float dot_visible_radius_m = 3.5f;
         float interact_radius_m = 1.0f;
@@ -30,5 +32,9 @@ namespace gascan {
     const ModConfig& get_mod_config() noexcept;
     uint32_t get_config_revision() noexcept;
     bool find_fuel_cap_override(uint64_t model_hash, FuelCapOverride& out_override) noexcept;
+
+    void apply_and_save_mod_config(const ModConfig& new_cfg);
+    void reset_mod_config_to_defaults();
+    void delete_mod_config_file();
 
 } // namespace gascan

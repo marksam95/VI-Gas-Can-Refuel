@@ -1,6 +1,6 @@
 #include "vehicle_fuel.hpp"
 #include "gascan_inventory.hpp"
-#include "mod_config.hpp"
+#include "config/mod_config.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN

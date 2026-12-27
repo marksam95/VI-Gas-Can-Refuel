@@ -1,4 +1,5 @@
 #include "mod_config.hpp"
+#include "../lang/_localization.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -132,35 +133,48 @@ namespace gascan {
             return p.parent_path() / "GasCanRefuel.ini";
         }
 
-        void write_default_ini(const std::filesystem::path& file_path) {
-            std::ofstream out(file_path);
+        void write_ini_with_overrides(const std::filesystem::path& file_path, const ModConfig& cfg, const std::string& overrides_block) {
+            std::ofstream out(file_path, std::ios::out | std::ios::trunc);
             if (!out.is_open()) return;
 
             out << "; GasCanRefuel - Configuration File (Hot-Reloadable)\n\n"
                 << "[Settings]\n"
+                << "; Menu and custom prompt language: auto = detect Windows UI language, or ISO code like en, it (default: auto)\n"
+                << "Language = " << cfg.language << "\n\n"
                 << "; Total Jerry Can capacity in liters (default: 15.0)\n"
-                << "GasCanCapacityLiters = 15.0\n\n"
+                << "GasCanCapacityLiters = " << cfg.gascan_capacity_liters << "\n\n"
                 << "; Pouring speed in liters per second (default: 0.5)\n"
-                << "PourRateLitersPerSec = 0.5\n\n"
+                << "PourRateLitersPerSec = " << cfg.pour_rate_liters_per_sec << "\n\n"
                 << "; Maximum distance in meters at which the fuel cap dot is visible (default: 3.5)\n"
-                << "DotVisibleRadiusM = 3.5\n\n"
+                << "DotVisibleRadiusM = " << cfg.dot_visible_radius_m << "\n\n"
                 << "; Maximum distance in meters to interact with the fuel cap (default: 1.0)\n"
-                << "InteractRadiusM = 1.0\n\n"
+                << "InteractRadiusM = " << cfg.interact_radius_m << "\n\n"
                 << "; Prompt text refresh interval in seconds while pouring (default: 0.25)\n"
-                << "UiUpdateIntervalSec = 0.25\n\n"
+                << "UiUpdateIntervalSec = " << cfg.ui_update_interval_sec << "\n\n"
                 << "; Lock non-essential player inputs while refueling: 1 = enabled, 0 = disabled (default: 1)\n"
-                << "LockPlayerWhileRefueling = 1\n\n"
+                << "LockPlayerWhileRefueling = " << (cfg.lock_player_while_refueling ? 1 : 0) << "\n\n"
                 << "; Use alternate interact prompt key to avoid vehicle entry conflicts: 1 = alternate (0xC0B37A4C), 0 = default (0x86466347) (default: 1)\n"
-                << "AlternateKey = 1\n\n"
+                << "AlternateKey = " << (cfg.alternate_key ? 1 : 0) << "\n\n"
                 << "; Refuel control mode: 0 = single press toggle, 1 = hold to pour & release to stop (default: 0)\n"
-                << "HoldToRefuel = 0\n\n"
+                << "HoldToRefuel = " << (cfg.hold_to_refuel ? 1 : 0) << "\n\n"
                 << "; Hold duration in milliseconds required to start pouring when HoldToRefuel = 1 (default: 550)\n"
-                << "HoldDurationMs = 550\n\n"
-                << "[FuelCapOverrides]\n"
-                << "; Fine-tune fuel cap position for specific vehicles\n"
-                << "; Format: <model_name_or_hex_hash> = <outward_m> [, <dx>, <dy>, <dz>]\n"
-                << "; Example:\n"
-                << "; digger = 0.25\n";
+                << "HoldDurationMs = " << cfg.hold_duration_ms << "\n\n";
+
+            if (!overrides_block.empty()) {
+                out << overrides_block;
+            }
+            else {
+                out << "[FuelCapOverrides]\n"
+                    << "; Fine-tune fuel cap position for specific vehicles\n"
+                    << "; Format: <model_name_or_hex_hash> = <outward_m> [, <dx>, <dy>, <dz>]\n"
+                    << "; Example:\n"
+                    << "; digger = 0.25\n";
+            }
+            out.flush();
+        }
+
+        void write_default_ini(const std::filesystem::path& file_path) {
+            write_ini_with_overrides(file_path, ModConfig{}, std::string{});
         }
 
         bool parse_bool_value(const std::string& val, bool fallback) {
@@ -174,6 +188,7 @@ namespace gascan {
 
     void init_mod_config(vise::Host host) noexcept {
         g_cfg_host = host;
+        update_active_locale(g_config.language);
     }
 
     const ModConfig& get_mod_config() noexcept {
@@ -211,6 +226,7 @@ namespace gascan {
                 write_default_ini(file_path);
                 g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
                 g_ini_loaded_once = true;
+                update_active_locale(g_config.language);
             }
             return;
         }
@@ -252,7 +268,10 @@ namespace gascan {
             if (current_section == "settings") {
                 std::string key_low = to_lower_ascii(key_str);
                 try {
-                    if (key_low == "gascancapacityliters") {
+                    if (key_low == "language") {
+                        parsed_cfg.language = to_lower_ascii(val_str);
+                    }
+                    else if (key_low == "gascancapacityliters") {
                         parsed_cfg.gascan_capacity_liters = std::clamp(std::stod(val_str), 1.0, 200.0);
                     }
                     else if (key_low == "pourrateliterspersec") {
@@ -317,11 +336,13 @@ namespace gascan {
         g_cap_overrides = std::move(parsed_overrides);
         g_ini_last_write = write_time;
         g_ini_loaded_once = true;
+        update_active_locale(g_config.language);
         ++g_config_revision;
 
-        char msg[208]{};
+        char msg[224]{};
         std::snprintf(msg, sizeof(msg),
-            "[GasCanRefuel] Config reloaded (cap=%.1fL, rate=%.2fL/s, dot=%.1fm, interact=%.1fm, lock=%d, altKey=%d, hold=%d/%dms, overrides=%zu).",
+            "[GasCanRefuel] Config reloaded (lang=%s, cap=%.1fL, rate=%.2fL/s, dot=%.1fm, interact=%.1fm, lock=%d, altKey=%d, hold=%d/%dms, overrides=%zu).",
+            g_config.language.c_str(),
             g_config.gascan_capacity_liters,
             g_config.pour_rate_liters_per_sec,
             g_config.dot_visible_radius_m,
@@ -332,6 +353,76 @@ namespace gascan {
             g_config.hold_duration_ms,
             g_cap_overrides.size());
         g_cfg_host.log(VISE_LOG_DEBUG, msg);
+    }
+
+    void apply_and_save_mod_config(const ModConfig& new_cfg) {
+        ModConfig clamped = new_cfg;
+        if (clamped.language.empty()) clamped.language = "auto";
+        clamped.gascan_capacity_liters = std::clamp(clamped.gascan_capacity_liters, 1.0, 200.0);
+        clamped.pour_rate_liters_per_sec = std::clamp(clamped.pour_rate_liters_per_sec, 0.05f, 25.0f);
+        clamped.dot_visible_radius_m = std::clamp(clamped.dot_visible_radius_m, 1.0f, 15.0f);
+        clamped.interact_radius_m = std::clamp(clamped.interact_radius_m, 0.5f, 5.0f);
+        if (clamped.dot_visible_radius_m < clamped.interact_radius_m) {
+            clamped.dot_visible_radius_m = clamped.interact_radius_m;
+        }
+        clamped.ui_update_interval_sec = std::clamp(clamped.ui_update_interval_sec, 0.05, 2.0);
+        clamped.hold_duration_ms = std::clamp(clamped.hold_duration_ms, 100, 10000);
+
+        std::error_code ec;
+        const auto file_path = get_ini_file_path();
+
+        std::string preserved_overrides;
+        if (std::filesystem::exists(file_path, ec)) {
+            std::ifstream in(file_path);
+            if (in.is_open()) {
+                std::string line;
+                bool in_overrides = false;
+                while (std::getline(in, line)) {
+                    std::string trimmed = line;
+                    trim_inplace(trimmed);
+                    if (!trimmed.empty() && trimmed.front() == '[' && trimmed.back() == ']') {
+                        std::string sec = to_lower_ascii(trimmed.substr(1, trimmed.size() - 2));
+                        trim_inplace(sec);
+                        in_overrides = (sec == "fuelcapoverrides" || sec == "overrides");
+                    }
+                    if (in_overrides) {
+                        preserved_overrides += line;
+                        preserved_overrides += '\n';
+                    }
+                }
+            }
+        }
+
+        write_ini_with_overrides(file_path, clamped, preserved_overrides);
+
+        g_config = clamped;
+        g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
+        g_ini_loaded_once = true;
+        update_active_locale(g_config.language);
+        ++g_config_revision;
+    }
+
+    void reset_mod_config_to_defaults() {
+        apply_and_save_mod_config(ModConfig{});
+        g_cfg_host.log(VISE_LOG_INFO, "[GasCanRefuel] Settings reset to defaults (FuelCapOverrides preserved).");
+    }
+
+    void delete_mod_config_file() {
+        std::error_code ec;
+        const auto file_path = get_ini_file_path();
+        if (std::filesystem::exists(file_path, ec)) {
+            std::filesystem::remove(file_path, ec);
+        }
+
+        g_config = ModConfig{};
+        g_cap_overrides.clear();
+        write_default_ini(file_path);
+        g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
+        g_ini_loaded_once = true;
+        update_active_locale(g_config.language);
+        ++g_config_revision;
+
+        g_cfg_host.log(VISE_LOG_INFO, "[GasCanRefuel] GasCanRefuel.ini deleted and recreated with defaults.");
     }
 
 } // namespace gascan

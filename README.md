@@ -1,6 +1,6 @@
 # GasCanRefuel
 
-A gameplay mod for larp based **VISE** that lets you manually refuel vehicles using a Jerry Can, featuring real-time liter tracking, automatic fuel cap detection, configurable control modes, and customizable vehicle overrides.
+A gameplay mod for larp based **VISE** that lets you manually refuel vehicles using a Jerry Can, featuring real-time liter tracking, automatic fuel cap detection, configurable control modes, in-game VISE Menu integration, and multi-language support.
 
 ---
 
@@ -12,7 +12,8 @@ A gameplay mod for larp based **VISE** that lets you manually refuel vehicles us
 - **Smart Fuel Cap Detection**: Automatically locates the fuel cap bone across cars, trucks, vans, and motorcycles (with height-adjusted interaction radius for taller vehicles).
 - **Electric Vehicle Filter**: Automatically ignores electric vehicles that do not use petrol tanks.
 - **Safe Input Lock**: Disables weapon switching, dropping, firing, phone, and vehicle entry while pouring so the can cannot be lost or duplicated mid-refuel (camera look, map, and pause remain available).
-- **Unified Hot-Reloadable Config (`GasCanRefuel.ini`)**: Customize refueling rates, interaction distances, Jerry Can capacity, input lock, key binding, hold behavior, and per-vehicle fuel cap positions with live reload support.
+- **In-Game VISE Menu & Hot-Reloadable Config (`GasCanRefuel.ini`)**: Adjust all settings live via **VISE Menu → Extensions & Custom Menus → GasCan Refuel** or by editing `GasCanRefuel.ini` directly, including reset-to-defaults and per-vehicle fuel cap overrides.
+- **Built-In Localization**: Automatically detects your system UI language (`Language = auto`) or lets you switch languages live from the menu or config file.
 
 ---
 
@@ -34,9 +35,10 @@ A gameplay mod for larp based **VISE** that lets you manually refuel vehicles us
 ## Usage
 
 1. Equip a **Jerry Can** and approach a vehicle's fuel cap.
-2. When the **REFUEL VEHICLE** prompt appears near the fuel cap:
+2. When the **REFUEL** prompt appears near the fuel cap:
    - **Single Press Mode (`HoldToRefuel = 0`)**: Press the interaction key to start pouring, and press it again (**STOP**) at any time to stop and keep the remaining fuel in your Jerry Can.
    - **Hold Mode (`HoldToRefuel = 1`)**: Hold the interaction key for `HoldDurationMs` to start pouring, and release the key at any time to stop.
+3. *(Optional)* Customize settings at any time through **VISE Menu → Extensions & Custom Menus → GasCan Refuel** or by editing `GasCanRefuel.ini` directly (changes reload live in-game).
 
 ---
 
@@ -46,6 +48,9 @@ A gameplay mod for larp based **VISE** that lets you manually refuel vehicles us
 
 ```ini
 [Settings]
+; Menu and custom prompt language: auto = detect Windows UI language, or ISO code like en, it (default: auto)
+Language = auto
+
 ; Total Jerry Can capacity in liters (default: 15.0)
 GasCanCapacityLiters = 15.0
 

@@ -1,6 +1,7 @@
 #include "vehicle_refuel.hpp"
 #include "gascan_inventory.hpp"
-#include "mod_config.hpp"
+#include "config/mod_config.hpp"
+#include "lang/_localization.hpp"
 #include "prompt_ui.hpp"
 #include "vehicle_fuel.hpp"
 
@@ -68,7 +69,6 @@ namespace gascan {
             constexpr size_t kActionCount = 858u;
             if (base == 0u || !is_mem_readable(base + kRvaActionHashes, kActionCount * sizeof(uint32_t))) return false;
 
-            // When AlternateKey=1 (Cross/A), do not treat Triangle/Y (idx 50) as the hold trigger
             const bool include_enter = !get_mod_config().alternate_key;
             const auto* tbl = reinterpret_cast<const uint32_t*>(base + kRvaActionHashes);
             for (size_t i = 1; i < kActionCount; ++i) {
@@ -260,11 +260,11 @@ namespace gascan {
 
             return true;
         }
-
         bool sync_refuel_prompt(const vise::game::NativeInvoker& inv, vise::NativeHandle veh, vise::Vec3 cap_world, bool can_interact) noexcept {
             bool prompt_valid = (g_prompt_id != 0) && inv.call<bool>(vise::natives::PLAYER::IS_PLAYER_CONTROL_ON, g_prompt_id);
             uint32_t rev = get_config_revision();
             const auto& cfg = get_mod_config();
+            const auto& loc = get_active_locale();
             bool want_hold_ui = cfg.hold_to_refuel;
 
             if (!prompt_valid || g_prompt_veh.lo != veh.lo || g_prompt_veh.hi != veh.hi ||
@@ -272,7 +272,7 @@ namespace gascan {
                 if (g_prompt_id != 0) {
                     destroy_prompt(inv, g_prompt_id);
                 }
-                const char* initial_label = g_is_refueling ? "STOP" : "REFUEL VEHICLE";
+                const char* initial_label = g_is_refueling ? loc.prompt_stop.c_str() : loc.prompt_refuel.c_str();
                 g_prompt_id = create_world_prompt(inv, cap_world, initial_label);
                 if (g_prompt_id == 0) return false;
 
@@ -296,13 +296,14 @@ namespace gascan {
 
         void start_refueling(const vise::game::NativeInvoker& inv, vise::NativeHandle ped, vise::Vec3 cap_world, float lvl, float cap) noexcept {
             const auto& cfg = get_mod_config();
+            const auto& loc = get_active_locale();
             if (lvl >= (cap - 0.05f)) {
-                set_interaction_text(inv, g_prompt_id, "TANK FULL");
+                set_interaction_text(inv, g_prompt_id, loc.prompt_tank_full.c_str());
                 return;
             }
             int32_t start_ammo = get_gascan_ammo_native(inv, ped);
             if (start_ammo <= 10) {
-                set_interaction_text(inv, g_prompt_id, "GAS CAN EMPTY");
+                set_interaction_text(inv, g_prompt_id, loc.prompt_can_empty.c_str());
                 return;
             }
             g_tracked_can_liters = (static_cast<double>(start_ammo) / kGasCanMaxAmmo) * cfg.gascan_capacity_liters;
@@ -358,7 +359,7 @@ namespace gascan {
                 start_refueling(inv, ped, cap_world, lvl, cap);
             }
             else if (!cfg.hold_to_refuel) {
-                stop_refueling(inv, ped, "REFUEL VEHICLE");
+                stop_refueling(inv, ped, get_active_locale().prompt_refuel.c_str());
             }
         }
 
@@ -367,15 +368,16 @@ namespace gascan {
             if (!g_is_refueling) return;
 
             const auto& cfg = get_mod_config();
+            const auto& loc = get_active_locale();
             set_refuel_player_lock(inv, ped, true);
             if (cfg.hold_to_refuel && !is_interact_key_held(inv)) {
-                stop_refueling(inv, ped, "REFUEL VEHICLE");
+                stop_refueling(inv, ped, loc.prompt_refuel.c_str());
                 return;
             }
 
             g_refuel_elapsed += dt_sec;
             if (g_refuel_elapsed > 0.35 && is_ped_moving_or_interrupted(inv, ped)) {
-                stop_refueling(inv, ped, "REFUEL VEHICLE");
+                stop_refueling(inv, ped, loc.prompt_refuel.c_str());
                 return;
             }
 
@@ -386,13 +388,13 @@ namespace gascan {
                 g_hold_progress = 0.0f;
                 inv.call<void>(vise::natives::PED::_CLEAR_FORCED_FACING, ped);
                 set_refuel_player_lock(inv, ped, false);
-                set_interaction_text(inv, g_prompt_id, "GAS CAN EMPTY");
+                set_interaction_text(inv, g_prompt_id, loc.prompt_can_empty.c_str());
                 drop_empty_gascan(inv, ped);
                 return;
             }
 
             if (lvl >= (cap - 0.01f)) {
-                stop_refueling(inv, ped, "TANK FULL");
+                stop_refueling(inv, ped, loc.prompt_tank_full.c_str());
                 return;
             }
 
@@ -408,8 +410,9 @@ namespace gascan {
                 g_ui_timer = 0.0;
                 double cap_liters = std::max(0.1, cfg.gascan_capacity_liters);
                 char label[96]{};
-                std::snprintf(label, sizeof(label), "STOP [%.1f/%.1f L | CAN %.1f L (%.1f%%)]",
-                    new_lvl, cap, g_tracked_can_liters, (g_tracked_can_liters / cap_liters) * 100.0);
+                std::snprintf(label, sizeof(label), "%s [%.1f/%.1f L | %s %.1f L (%.1f%%)]",
+                    loc.prompt_stop.c_str(), new_lvl, cap, loc.prompt_can.c_str(),
+                    g_tracked_can_liters, (g_tracked_can_liters / cap_liters) * 100.0);
                 set_interaction_text(inv, g_prompt_id, label);
             }
         }
