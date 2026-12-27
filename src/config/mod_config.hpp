@@ -1,11 +1,13 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vise_game.hpp>
 
 namespace gascan {
 
     struct ModConfig {
+        std::string language = "auto";
         double gascan_capacity_liters = 15.0;
         float pour_rate_liters_per_sec = 0.5f;
         float dot_visible_radius_m = 3.5f;
@@ -33,5 +35,6 @@ namespace gascan {
 
     void apply_and_save_mod_config(const ModConfig& new_cfg);
     void reset_mod_config_to_defaults();
+    void delete_mod_config_file();
 
 } // namespace gascan
