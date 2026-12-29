@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.24)
 project(ViseCppHookMod VERSION 1.0.0 LANGUAGES CXX)
 
+set(GASCAN_DEBUG_DEPLOY_DIR "" CACHE PATH
+    "Destination directory where GasCanRefuel.asi is copied after a Debug build")
+
 set(VISE_SDK_INCLUDE_DIR "" CACHE PATH
     "Optional path to VISE sdk/include when building outside an installed VISE CMake package")
 
@@ -46,6 +49,15 @@ endforeach()
 string(APPEND GASCAN_HEADER_CONTENT "}};\n\n} // namespace gascan\n")
 file(WRITE "${GASCAN_LOCALES_HEADER}" "${GASCAN_HEADER_CONTENT}")
 
+set(GASCAN_DEFAULT_STATIONS_INI "${CMAKE_CURRENT_SOURCE_DIR}/src/config/default_gas_stations.ini")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GASCAN_DEFAULT_STATIONS_INI}")
+set(GASCAN_STATIONS_HEADER "${GASCAN_GEN_DIR}/default_gas_stations.gen.hpp")
+
+file(READ "${GASCAN_DEFAULT_STATIONS_INI}" GASCAN_STATIONS_TEXT)
+file(WRITE "${GASCAN_STATIONS_HEADER}"
+"#pragma once\n#include <string_view>\n\nnamespace gascan {\n\ninline constexpr std::string_view kDefaultGasStationsIni = R\"GASCAN_STATIONS(\n${GASCAN_STATIONS_TEXT}\n)GASCAN_STATIONS\";\n\n} // namespace gascan\n")
+
+
 add_library(cpp_hook_mod MODULE
     "src/plugin.cpp"
     "src/gascan_inventory.cpp"
@@ -55,6 +67,7 @@ add_library(cpp_hook_mod MODULE
     "src/config/mod_config.cpp"
     "src/config/vise_menu.cpp"
     "src/lang/_localization.cpp"
+    "src/pump_refuel.cpp"
 )
 
 target_include_directories(cpp_hook_mod PRIVATE "${GASCAN_GEN_DIR}")
@@ -71,13 +84,36 @@ endif()
 set_target_properties(cpp_hook_mod PROPERTIES
     CXX_EXTENSIONS OFF
     PREFIX ""
+    OUTPUT_NAME "GasCanRefuel"
     SUFFIX "${_plugin_suffix}"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/modules"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/modules"
 )
+
 
 if(MSVC)
     target_compile_options(cpp_hook_mod PRIVATE /W4 /WX /permissive- /utf-8)
 else()
     target_compile_options(cpp_hook_mod PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
+
+
+if(NOT GASCAN_DEBUG_DEPLOY_DIR STREQUAL "")
+    add_custom_command(TARGET cpp_hook_mod POST_BUILD
+        COMMAND $<$<CONFIG:Debug>:${CMAKE_COMMAND}>
+        ARGS $<$<CONFIG:Debug>:-E> $<$<CONFIG:Debug>:copy_if_different>
+             $<$<CONFIG:Debug>:$<TARGET_FILE:cpp_hook_mod>>
+             $<$<CONFIG:Debug>:"${GASCAN_DEBUG_DEPLOY_DIR}/$<TARGET_FILE_NAME:cpp_hook_mod>">
+        COMMENT "Deploying Debug GasCanRefuel.asi to ${GASCAN_DEBUG_DEPLOY_DIR}..."
+    )
+endif()
+
+add_custom_command(TARGET cpp_hook_mod POST_BUILD
+    COMMAND $<$<CONFIG:Release>:powershell.exe>
+    ARGS $<$<CONFIG:Release>:-NoProfile>
+         $<$<CONFIG:Release>:-ExecutionPolicy> $<$<CONFIG:Release>:Bypass>
+         $<$<CONFIG:Release>:-File> $<$<CONFIG:Release>:"${CMAKE_CURRENT_SOURCE_DIR}/scripts/package_release.ps1">
+         $<$<CONFIG:Release>:-TargetFile> $<$<CONFIG:Release>:"$<TARGET_FILE:cpp_hook_mod>">
+    COMMENT "Packaging Release ZIP (VI_GasCanRefuel_v...)..."
+)
+
