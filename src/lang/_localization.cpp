@@ -46,11 +46,15 @@ namespace gascan {
             else if (key_low == "gascanempty") p.prompt_can_empty = val;
             else if (key_low == "stop") p.prompt_stop = val;
             else if (key_low == "can") p.prompt_can = val;
+            else if (key_low == "refillcan") p.prompt_refill_can = val;
+            else if (key_low == "canfull") p.prompt_can_full = val;
+            else if (key_low == "nomoney") p.prompt_no_money = val;
             else if (key_low == "title") p.menu_title = val;
             else if (key_low == "description") p.menu_desc = val;
             else if (key_low == "hdrfuel") p.hdr_fuel = val;
             else if (key_low == "hdrrange") p.hdr_range = val;
             else if (key_low == "hdrcontrols") p.hdr_controls = val;
+            else if (key_low == "hdrstations") p.hdr_stations = val;
             else if (key_low == "hdractions") p.hdr_actions = val;
             else if (key_low == "capacitylabel") p.capacity_label = val;
             else if (key_low == "capacitydesc") p.capacity_desc = val;
@@ -70,13 +74,27 @@ namespace gascan {
             else if (key_low == "holdmodedesc") p.hold_mode_desc = val;
             else if (key_low == "holdmslabel") p.hold_ms_label = val;
             else if (key_low == "holdmsdesc") p.hold_ms_desc = val;
+            else if (key_low == "pumppricelabel") p.pump_price_label = val;
+            else if (key_low == "pumppricedesc") p.pump_price_desc = val;
+            else if (key_low == "pumpdotradiuslabel") p.pump_dot_radius_label = val;
+            else if (key_low == "pumpdotradiusdesc") p.pump_dot_radius_desc = val;
+            else if (key_low == "pumpinteractradiuslabel") p.pump_interact_radius_label = val;
+            else if (key_low == "pumpinteractradiusdesc") p.pump_interact_radius_desc = val;
+            else if (key_low == "addstationlabel") p.add_station_label = val;
+            else if (key_low == "addstationdesc") p.add_station_desc = val;
+            else if (key_low == "remstationlabel") p.rem_station_label = val;
+            else if (key_low == "remstationdesc") p.rem_station_desc = val;
             else if (key_low == "langlabel") p.lang_label = val;
             else if (key_low == "langdesc") p.lang_desc = val;
             else if (key_low == "langauto") p.lang_auto_option = val;
-            else if (key_low == "resetlabel") p.reset_label = val;
-            else if (key_low == "resetdesc") p.reset_desc = val;
-            else if (key_low == "deleteinilabel") p.delete_ini_label = val;
-            else if (key_low == "deleteinidesc") p.delete_ini_desc = val;
+            else if (key_low == "resetsettingslabel") p.reset_settings_label = val;
+            else if (key_low == "resetsettingsdesc") p.reset_settings_desc = val;
+            else if (key_low == "resetoverrideslabel") p.reset_overrides_label = val;
+            else if (key_low == "resetoverridesdesc") p.reset_overrides_desc = val;
+            else if (key_low == "resetstationslabel") p.reset_stations_label = val;
+            else if (key_low == "resetstationsdesc") p.reset_stations_desc = val;
+            else if (key_low == "resetalllabel") p.reset_all_label = val;
+            else if (key_low == "resetalldesc") p.reset_all_desc = val;
         }
 
         LocalePack parse_embedded_ini(const char* fallback_code, std::string_view ini_text, const LocalePack* base_en) {

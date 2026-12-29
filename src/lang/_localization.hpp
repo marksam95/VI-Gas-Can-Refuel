@@ -11,12 +11,17 @@ namespace gascan {
         std::string code;
         std::string native_name;
 
-        // 3D World Interaction Prompts
+        // 3D World Interaction Prompts - Vehicles
         std::string prompt_refuel;
         std::string prompt_tank_full;
         std::string prompt_can_empty;
         std::string prompt_stop;
         std::string prompt_can;
+
+        // 3D World Interaction Prompts - Gas Stations
+        std::string prompt_refill_can;
+        std::string prompt_can_full;
+        std::string prompt_no_money;
 
         // VISE Menu - Submenu & Headers
         std::string menu_title;
@@ -24,6 +29,7 @@ namespace gascan {
         std::string hdr_fuel;
         std::string hdr_range;
         std::string hdr_controls;
+        std::string hdr_stations;
         std::string hdr_actions;
 
         // VISE Menu - Fuel & Pouring
@@ -50,14 +56,30 @@ namespace gascan {
         std::string hold_ms_label;
         std::string hold_ms_desc;
 
-        // VISE Menu - Configuration Actions
+        // VISE Menu - Gas Stations (Gas Can Refill Only)
+        std::string pump_price_label;
+        std::string pump_price_desc;
+        std::string pump_dot_radius_label;
+        std::string pump_dot_radius_desc;
+        std::string pump_interact_radius_label;
+        std::string pump_interact_radius_desc;
+        std::string add_station_label;
+        std::string add_station_desc;
+        std::string rem_station_label;
+        std::string rem_station_desc;
+
+        // VISE Menu - Configuration & Resets
         std::string lang_label;
         std::string lang_desc;
         std::string lang_auto_option;
-        std::string reset_label;
-        std::string reset_desc;
-        std::string delete_ini_label;
-        std::string delete_ini_desc;
+        std::string reset_settings_label;
+        std::string reset_settings_desc;
+        std::string reset_overrides_label;
+        std::string reset_overrides_desc;
+        std::string reset_stations_label;
+        std::string reset_stations_desc;
+        std::string reset_all_label;
+        std::string reset_all_desc;
     };
 
     void update_active_locale(std::string_view lang_setting);

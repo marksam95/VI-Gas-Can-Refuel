@@ -1,4 +1,5 @@
 #include "mod_config.hpp"
+#include "default_gas_stations.gen.hpp"
 #include "../lang/_localization.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -18,7 +20,9 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace gascan {
 
@@ -27,11 +31,51 @@ namespace gascan {
         vise::Host g_cfg_host(nullptr);
         ModConfig g_config{};
         std::unordered_map<uint64_t, FuelCapOverride> g_cap_overrides;
+        std::vector<GasStationEntry> g_gas_stations;
 
         std::filesystem::file_time_type g_ini_last_write{};
         bool g_ini_loaded_once = false;
         double g_ini_poll_timer = 0.0;
         uint32_t g_config_revision = 0u;
+
+        std::string trim_copy_ascii(std::string_view sv) {
+            size_t a = sv.find_first_not_of(" \t\r\n");
+            if (a == std::string_view::npos) return {};
+            size_t b = sv.find_last_not_of(" \t\r\n");
+            return std::string(sv.substr(a, b - a + 1));
+        }
+
+        std::vector<GasStationEntry> parse_stations_from_ini_text(std::string_view text) {
+            std::vector<GasStationEntry> list;
+            std::istringstream iss{ std::string(text) };
+            std::string line;
+            while (std::getline(iss, line)) {
+                auto cpos = line.find_first_of("#;");
+                if (cpos != std::string::npos) line.erase(cpos);
+                std::string trimmed = trim_copy_ascii(line);
+                if (trimmed.empty() || (trimmed.front() == '[' && trimmed.back() == ']')) continue;
+
+                auto eq = trimmed.find('=');
+                if (eq == std::string::npos) continue;
+
+                std::string name = trim_copy_ascii(std::string_view(trimmed).substr(0, eq));
+                std::string val = trim_copy_ascii(std::string_view(trimmed).substr(eq + 1));
+                if (name.empty() || val.empty()) continue;
+
+                std::replace(val.begin(), val.end(), ',', ' ');
+                std::istringstream viss(val);
+                GasStationEntry st{};
+                st.name = std::move(name);
+                if (viss >> st.x >> st.y >> st.z) {
+                    list.push_back(std::move(st));
+                }
+            }
+            return list;
+        }
+
+        std::vector<GasStationEntry> make_default_gas_stations() {
+            return parse_stations_from_ini_text(kDefaultGasStationsIni);
+        }
 
         constexpr uint64_t rotl64(uint64_t x, int8_t r) noexcept {
             return (x << r) | (x >> (64 - r));
@@ -133,7 +177,61 @@ namespace gascan {
             return p.parent_path() / "GasCanRefuel.ini";
         }
 
-        void write_ini_with_overrides(const std::filesystem::path& file_path, const ModConfig& cfg, const std::string& overrides_block) {
+        std::string extract_raw_section(const std::filesystem::path& file_path, const char* target_sec_a, const char* target_sec_b = nullptr) {
+            std::error_code ec;
+            if (!std::filesystem::exists(file_path, ec)) return {};
+
+            std::ifstream in(file_path);
+            if (!in.is_open()) return {};
+
+            std::string result;
+            std::string line;
+            bool in_target = false;
+
+            while (std::getline(in, line)) {
+                std::string trimmed = line;
+                trim_inplace(trimmed);
+                if (!trimmed.empty() && trimmed.front() == '[' && trimmed.back() == ']') {
+                    std::string sec = to_lower_ascii(trimmed.substr(1, trimmed.size() - 2));
+                    trim_inplace(sec);
+                    in_target = (sec == target_sec_a) || (target_sec_b && sec == target_sec_b);
+                }
+                if (in_target) {
+                    result += line;
+                    result += '\n';
+                }
+            }
+            return result;
+        }
+
+        std::string get_default_stations_clean_block() {
+            std::string s = trim_copy_ascii(kDefaultGasStationsIni);
+            if (!s.empty()) s += '\n';
+            return s;
+        }
+
+        std::string remove_station_line_from_block(const std::string& raw_block, const std::string& station_name) {
+            std::istringstream iss(raw_block);
+            std::ostringstream oss;
+            std::string line;
+            while (std::getline(iss, line)) {
+                std::string check = line;
+                auto cpos = check.find_first_of("#;");
+                if (cpos != std::string::npos) check.erase(cpos);
+                auto eq = check.find('=');
+                if (eq != std::string::npos) {
+                    std::string lhs = trim_copy_ascii(std::string_view(check).substr(0, eq));
+                    if (lhs == station_name) {
+                        continue;
+                    }
+                }
+                oss << line << '\n';
+            }
+            return oss.str();
+        }
+
+        void write_full_ini(const std::filesystem::path& file_path, const ModConfig& cfg,
+            const std::string& overrides_block, const std::string& stations_block) {
             std::ofstream out(file_path, std::ios::out | std::ios::trunc);
             if (!out.is_open()) return;
 
@@ -141,14 +239,20 @@ namespace gascan {
                 << "[Settings]\n"
                 << "; Menu and custom prompt language: auto = detect Windows UI language, or ISO code like en, it (default: auto)\n"
                 << "Language = " << cfg.language << "\n\n"
-                << "; Total Jerry Can capacity in liters (default: 15.0)\n"
+                << "; Total Gas Can capacity in liters (default: 15.0)\n"
                 << "GasCanCapacityLiters = " << cfg.gascan_capacity_liters << "\n\n"
                 << "; Pouring speed in liters per second (default: 0.5)\n"
                 << "PourRateLitersPerSec = " << cfg.pour_rate_liters_per_sec << "\n\n"
-                << "; Maximum distance in meters at which the fuel cap dot is visible (default: 3.5)\n"
+                << "; Fuel price per liter when refilling Gas Can at gas stations, 0.0 = free (default: 1.13)\n"
+                << "PumpPricePerLiter = " << cfg.pump_price_per_liter << "\n\n"
+                << "; Maximum distance in meters at which the vehicle fuel cap dot is visible (default: 3.5)\n"
                 << "DotVisibleRadiusM = " << cfg.dot_visible_radius_m << "\n\n"
-                << "; Maximum distance in meters to interact with the fuel cap (default: 1.0)\n"
+                << "; Maximum distance in meters to interact with the vehicle fuel cap (default: 1.0)\n"
                 << "InteractRadiusM = " << cfg.interact_radius_m << "\n\n"
+                << "; Maximum distance in meters at which the gas pump refill dot is visible (default: 3.5)\n"
+                << "PumpDotVisibleRadiusM = " << cfg.pump_dot_visible_radius_m << "\n\n"
+                << "; Maximum distance in meters to interact with a gas pump to refill the Gas Can (default: 1.0)\n"
+                << "PumpInteractRadiusM = " << cfg.pump_interact_radius_m << "\n\n"
                 << "; Prompt text refresh interval in seconds while pouring (default: 0.25)\n"
                 << "UiUpdateIntervalSec = " << cfg.ui_update_interval_sec << "\n\n"
                 << "; Lock non-essential player inputs while refueling: 1 = enabled, 0 = disabled (default: 1)\n"
@@ -161,20 +265,29 @@ namespace gascan {
                 << "HoldDurationMs = " << cfg.hold_duration_ms << "\n\n";
 
             if (!overrides_block.empty()) {
-                out << overrides_block;
+                std::string clean_ov = trim_copy_ascii(overrides_block);
+                out << clean_ov << "\n\n";
             }
             else {
                 out << "[FuelCapOverrides]\n"
                     << "; Fine-tune fuel cap position for specific vehicles\n"
                     << "; Format: <model_name_or_hex_hash> = <outward_m> [, <dx>, <dy>, <dz>]\n"
                     << "; Example:\n"
-                    << "; digger = 0.25\n";
+                    << "; digger = 0.25\n\n";
+            }
+
+            if (!stations_block.empty()) {
+                std::string clean_st = trim_copy_ascii(stations_block);
+                out << clean_st << "\n";
+            }
+            else {
+                out << get_default_stations_clean_block();
             }
             out.flush();
         }
 
         void write_default_ini(const std::filesystem::path& file_path) {
-            write_ini_with_overrides(file_path, ModConfig{}, std::string{});
+            write_full_ini(file_path, ModConfig{}, std::string{}, get_default_stations_clean_block());
         }
 
         bool parse_bool_value(const std::string& val, bool fallback) {
@@ -188,6 +301,7 @@ namespace gascan {
 
     void init_mod_config(vise::Host host) noexcept {
         g_cfg_host = host;
+        g_gas_stations = make_default_gas_stations();
         update_active_locale(g_config.language);
     }
 
@@ -209,6 +323,32 @@ namespace gascan {
             return true;
         }
         return false;
+    }
+
+    const std::vector<GasStationEntry>& get_gas_stations() noexcept {
+        return g_gas_stations;
+    }
+
+    bool find_nearest_gas_station(vise::Vec3 pos, float max_dist_2d, GasStationEntry& out_station) noexcept {
+        float max_d2 = max_dist_2d * max_dist_2d;
+        float best_d2 = max_d2 + 1.0f;
+        const GasStationEntry* best = nullptr;
+
+        for (const auto& st : g_gas_stations) {
+            if (std::fabs(pos.z - st.z) > 2.5f) continue;
+
+            float dx = pos.x - st.x;
+            float dy = pos.y - st.y;
+            float d2 = dx * dx + dy * dy;
+            if (d2 <= max_d2 && d2 < best_d2) {
+                best_d2 = d2;
+                best = &st;
+            }
+        }
+
+        if (!best) return false;
+        out_station = *best;
+        return true;
     }
 
     void poll_hot_reload_config(double dt_sec) {
@@ -241,6 +381,9 @@ namespace gascan {
 
         ModConfig parsed_cfg{};
         std::unordered_map<uint64_t, FuelCapOverride> parsed_overrides;
+        std::vector<GasStationEntry> parsed_stations;
+        bool saw_stations_section = false;
+        size_t settings_keys_found = 0u;
         std::string current_section = "settings";
         std::string line;
 
@@ -253,6 +396,9 @@ namespace gascan {
             if (line.front() == '[' && line.back() == ']') {
                 current_section = to_lower_ascii(line.substr(1, line.size() - 2));
                 trim_inplace(current_section);
+                if (current_section == "gasstations" || current_section == "stations") {
+                    saw_stations_section = true;
+                }
                 continue;
             }
 
@@ -270,33 +416,55 @@ namespace gascan {
                 try {
                     if (key_low == "language") {
                         parsed_cfg.language = to_lower_ascii(val_str);
+                        ++settings_keys_found;
                     }
                     else if (key_low == "gascancapacityliters") {
                         parsed_cfg.gascan_capacity_liters = std::clamp(std::stod(val_str), 1.0, 200.0);
+                        ++settings_keys_found;
                     }
                     else if (key_low == "pourrateliterspersec") {
                         parsed_cfg.pour_rate_liters_per_sec = std::clamp(std::stof(val_str), 0.05f, 25.0f);
+                        ++settings_keys_found;
+                    }
+                    else if (key_low == "pumppriceperliter") {
+                        parsed_cfg.pump_price_per_liter = std::clamp(std::stof(val_str), 0.0f, 50.0f);
+                        ++settings_keys_found;
                     }
                     else if (key_low == "dotvisibleradiusm") {
                         parsed_cfg.dot_visible_radius_m = std::clamp(std::stof(val_str), 1.0f, 15.0f);
+                        ++settings_keys_found;
                     }
                     else if (key_low == "interactradiusm") {
                         parsed_cfg.interact_radius_m = std::clamp(std::stof(val_str), 0.5f, 5.0f);
+                        ++settings_keys_found;
+                    }
+                    else if (key_low == "pumpdotvisibleradiusm") {
+                        parsed_cfg.pump_dot_visible_radius_m = std::clamp(std::stof(val_str), 1.0f, 15.0f);
+                        ++settings_keys_found;
+                    }
+                    else if (key_low == "pumpinteractradiusm") {
+                        parsed_cfg.pump_interact_radius_m = std::clamp(std::stof(val_str), 0.5f, 5.0f);
+                        ++settings_keys_found;
                     }
                     else if (key_low == "uiupdateintervalsec") {
                         parsed_cfg.ui_update_interval_sec = std::clamp(std::stod(val_str), 0.05, 2.0);
+                        ++settings_keys_found;
                     }
                     else if (key_low == "lockplayerwhilerefueling") {
                         parsed_cfg.lock_player_while_refueling = parse_bool_value(val_str, true);
+                        ++settings_keys_found;
                     }
                     else if (key_low == "alternatekey") {
                         parsed_cfg.alternate_key = parse_bool_value(val_str, true);
+                        ++settings_keys_found;
                     }
                     else if (key_low == "holdtorefuel") {
                         parsed_cfg.hold_to_refuel = parse_bool_value(val_str, false);
+                        ++settings_keys_found;
                     }
                     else if (key_low == "holddurationms") {
                         parsed_cfg.hold_duration_ms = std::clamp(std::stoi(val_str), 100, 10000);
+                        ++settings_keys_found;
                     }
                 }
                 catch (...) {}
@@ -326,33 +494,43 @@ namespace gascan {
                     }
                 }
             }
+            else if (current_section == "gasstations" || current_section == "stations") {
+                GasStationEntry st{};
+                st.name = key_str;
+                std::replace(val_str.begin(), val_str.end(), ',', ' ');
+                std::istringstream iss(val_str);
+                if (iss >> st.x >> st.y >> st.z) {
+                    parsed_stations.push_back(std::move(st));
+                }
+            }
         }
+        in.close();
 
         if (parsed_cfg.dot_visible_radius_m < parsed_cfg.interact_radius_m) {
             parsed_cfg.dot_visible_radius_m = parsed_cfg.interact_radius_m;
         }
+        if (parsed_cfg.pump_dot_visible_radius_m < parsed_cfg.pump_interact_radius_m) {
+            parsed_cfg.pump_dot_visible_radius_m = parsed_cfg.pump_interact_radius_m;
+        }
 
         g_config = parsed_cfg;
         g_cap_overrides = std::move(parsed_overrides);
+        g_gas_stations = saw_stations_section ? std::move(parsed_stations) : make_default_gas_stations();
         g_ini_last_write = write_time;
         g_ini_loaded_once = true;
         update_active_locale(g_config.language);
         ++g_config_revision;
 
-        char msg[224]{};
-        std::snprintf(msg, sizeof(msg),
-            "[GasCanRefuel] Config reloaded (lang=%s, cap=%.1fL, rate=%.2fL/s, dot=%.1fm, interact=%.1fm, lock=%d, altKey=%d, hold=%d/%dms, overrides=%zu).",
-            g_config.language.c_str(),
-            g_config.gascan_capacity_liters,
-            g_config.pour_rate_liters_per_sec,
-            g_config.dot_visible_radius_m,
-            g_config.interact_radius_m,
-            g_config.lock_player_while_refueling ? 1 : 0,
-            g_config.alternate_key ? 1 : 0,
-            g_config.hold_to_refuel ? 1 : 0,
-            g_config.hold_duration_ms,
-            g_cap_overrides.size());
-        g_cfg_host.log(VISE_LOG_DEBUG, msg);
+        constexpr size_t kExpectedSettingsKeys = 13u;
+        if (!saw_stations_section || settings_keys_found < kExpectedSettingsKeys) {
+            std::string raw_overrides = extract_raw_section(file_path, "fuelcapoverrides", "overrides");
+            std::string raw_stations = saw_stations_section
+                ? extract_raw_section(file_path, "gasstations", "stations")
+                : get_default_stations_clean_block();
+            write_full_ini(file_path, g_config, raw_overrides, raw_stations);
+            g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
+            g_cfg_host.log(VISE_LOG_INFO, "[GasCanRefuel] Migrated GasCanRefuel.ini with new settings/sections.");
+        }
     }
 
     void apply_and_save_mod_config(const ModConfig& new_cfg) {
@@ -360,40 +538,26 @@ namespace gascan {
         if (clamped.language.empty()) clamped.language = "auto";
         clamped.gascan_capacity_liters = std::clamp(clamped.gascan_capacity_liters, 1.0, 200.0);
         clamped.pour_rate_liters_per_sec = std::clamp(clamped.pour_rate_liters_per_sec, 0.05f, 25.0f);
+        clamped.pump_price_per_liter = std::clamp(clamped.pump_price_per_liter, 0.0f, 50.0f);
         clamped.dot_visible_radius_m = std::clamp(clamped.dot_visible_radius_m, 1.0f, 15.0f);
         clamped.interact_radius_m = std::clamp(clamped.interact_radius_m, 0.5f, 5.0f);
         if (clamped.dot_visible_radius_m < clamped.interact_radius_m) {
             clamped.dot_visible_radius_m = clamped.interact_radius_m;
+        }
+        clamped.pump_dot_visible_radius_m = std::clamp(clamped.pump_dot_visible_radius_m, 1.0f, 15.0f);
+        clamped.pump_interact_radius_m = std::clamp(clamped.pump_interact_radius_m, 0.5f, 5.0f);
+        if (clamped.pump_dot_visible_radius_m < clamped.pump_interact_radius_m) {
+            clamped.pump_dot_visible_radius_m = clamped.pump_interact_radius_m;
         }
         clamped.ui_update_interval_sec = std::clamp(clamped.ui_update_interval_sec, 0.05, 2.0);
         clamped.hold_duration_ms = std::clamp(clamped.hold_duration_ms, 100, 10000);
 
         std::error_code ec;
         const auto file_path = get_ini_file_path();
+        std::string raw_overrides = extract_raw_section(file_path, "fuelcapoverrides", "overrides");
+        std::string raw_stations = extract_raw_section(file_path, "gasstations", "stations");
 
-        std::string preserved_overrides;
-        if (std::filesystem::exists(file_path, ec)) {
-            std::ifstream in(file_path);
-            if (in.is_open()) {
-                std::string line;
-                bool in_overrides = false;
-                while (std::getline(in, line)) {
-                    std::string trimmed = line;
-                    trim_inplace(trimmed);
-                    if (!trimmed.empty() && trimmed.front() == '[' && trimmed.back() == ']') {
-                        std::string sec = to_lower_ascii(trimmed.substr(1, trimmed.size() - 2));
-                        trim_inplace(sec);
-                        in_overrides = (sec == "fuelcapoverrides" || sec == "overrides");
-                    }
-                    if (in_overrides) {
-                        preserved_overrides += line;
-                        preserved_overrides += '\n';
-                    }
-                }
-            }
-        }
-
-        write_ini_with_overrides(file_path, clamped, preserved_overrides);
+        write_full_ini(file_path, clamped, raw_overrides, raw_stations);
 
         g_config = clamped;
         g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
@@ -402,9 +566,39 @@ namespace gascan {
         ++g_config_revision;
     }
 
-    void reset_mod_config_to_defaults() {
+    void reset_settings_only() {
         apply_and_save_mod_config(ModConfig{});
-        g_cfg_host.log(VISE_LOG_INFO, "[GasCanRefuel] Settings reset to defaults (FuelCapOverrides preserved).");
+        g_cfg_host.log(VISE_LOG_INFO, "[GasCanRefuel] Settings reset to defaults (overrides and stations preserved).");
+    }
+
+    void reset_fuel_cap_overrides_only() {
+        std::error_code ec;
+        const auto file_path = get_ini_file_path();
+        std::string raw_stations = extract_raw_section(file_path, "gasstations", "stations");
+
+        g_cap_overrides.clear();
+        write_full_ini(file_path, g_config, std::string{}, raw_stations);
+
+        g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
+        g_ini_loaded_once = true;
+        ++g_config_revision;
+
+        g_cfg_host.log(VISE_LOG_INFO, "[GasCanRefuel] FuelCapOverrides reset to defaults.");
+    }
+
+    void reset_gas_stations_only() {
+        std::error_code ec;
+        const auto file_path = get_ini_file_path();
+        std::string raw_overrides = extract_raw_section(file_path, "fuelcapoverrides", "overrides");
+
+        g_gas_stations = make_default_gas_stations();
+        write_full_ini(file_path, g_config, raw_overrides, get_default_stations_clean_block());
+
+        g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
+        g_ini_loaded_once = true;
+        ++g_config_revision;
+
+        g_cfg_host.log(VISE_LOG_INFO, "[GasCanRefuel] GasStations reset to hardcoded defaults.");
     }
 
     void delete_mod_config_file() {
@@ -416,6 +610,7 @@ namespace gascan {
 
         g_config = ModConfig{};
         g_cap_overrides.clear();
+        g_gas_stations = make_default_gas_stations();
         write_default_ini(file_path);
         g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
         g_ini_loaded_once = true;
@@ -423,6 +618,98 @@ namespace gascan {
         ++g_config_revision;
 
         g_cfg_host.log(VISE_LOG_INFO, "[GasCanRefuel] GasCanRefuel.ini deleted and recreated with defaults.");
+    }
+
+    void add_gas_station_at(vise::Vec3 pos) {
+        int next_idx = static_cast<int>(g_gas_stations.size()) + 1;
+        char name_buf[48]{};
+        while (true) {
+            std::snprintf(name_buf, sizeof(name_buf), "CUSTOM_STATION_%d", next_idx);
+            bool exists = false;
+            for (const auto& s : g_gas_stations) {
+                if (s.name == name_buf) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) break;
+            ++next_idx;
+        }
+
+        g_gas_stations.push_back(GasStationEntry{ name_buf, pos.x, pos.y, pos.z });
+
+        std::error_code ec;
+        const auto file_path = get_ini_file_path();
+        std::string raw_overrides = extract_raw_section(file_path, "fuelcapoverrides", "overrides");
+        std::string raw_stations = trim_copy_ascii(extract_raw_section(file_path, "gasstations", "stations"));
+        if (raw_stations.empty()) {
+            raw_stations = trim_copy_ascii(kDefaultGasStationsIni);
+        }
+
+        size_t last_nl = raw_stations.find_last_of('\n');
+        std::string_view last_line = (last_nl == std::string::npos)
+            ? std::string_view(raw_stations)
+            : std::string_view(raw_stations).substr(last_nl + 1);
+        bool has_custom_at_end = trim_copy_ascii(last_line).rfind("CUSTOM_STATION_", 0) == 0;
+
+        raw_stations += has_custom_at_end ? "\n" : "\n\n";
+
+        char line_buf[160]{};
+        std::snprintf(line_buf, sizeof(line_buf), "%s = %.2f, %.2f, %.2f\n",
+            name_buf, pos.x, pos.y, pos.z);
+        raw_stations += line_buf;
+
+        write_full_ini(file_path, g_config, raw_overrides, raw_stations);
+
+        g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
+        g_ini_loaded_once = true;
+        ++g_config_revision;
+
+        char log_buf[160]{};
+        std::snprintf(log_buf, sizeof(log_buf), "[GasCanRefuel] Added gas station '%s' at (%.2f, %.2f, %.2f).",
+            name_buf, pos.x, pos.y, pos.z);
+        g_cfg_host.log(VISE_LOG_INFO, log_buf);
+    }
+
+    bool remove_nearest_gas_station(vise::Vec3 pos, float max_dist_m) {
+        float max_d2 = max_dist_m * max_dist_m;
+        size_t best_idx = g_gas_stations.size();
+        float best_d2 = max_d2 + 1.0f;
+
+        for (size_t i = 0; i < g_gas_stations.size(); ++i) {
+            float dx = pos.x - g_gas_stations[i].x;
+            float dy = pos.y - g_gas_stations[i].y;
+            float dz = pos.z - g_gas_stations[i].z;
+            float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= max_d2 && d2 < best_d2) {
+                best_d2 = d2;
+                best_idx = i;
+            }
+        }
+
+        if (best_idx >= g_gas_stations.size()) return false;
+
+        std::string removed_name = g_gas_stations[best_idx].name;
+        g_gas_stations.erase(g_gas_stations.begin() + static_cast<ptrdiff_t>(best_idx));
+
+        std::error_code ec;
+        const auto file_path = get_ini_file_path();
+        std::string raw_overrides = extract_raw_section(file_path, "fuelcapoverrides", "overrides");
+        std::string raw_stations = extract_raw_section(file_path, "gasstations", "stations");
+        if (!raw_stations.empty()) {
+            raw_stations = remove_station_line_from_block(raw_stations, removed_name);
+        }
+
+        write_full_ini(file_path, g_config, raw_overrides, raw_stations);
+
+        g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
+        g_ini_loaded_once = true;
+        ++g_config_revision;
+
+        char log_buf[160]{};
+        std::snprintf(log_buf, sizeof(log_buf), "[GasCanRefuel] Removed gas station '%s'.", removed_name.c_str());
+        g_cfg_host.log(VISE_LOG_INFO, log_buf);
+        return true;
     }
 
 } // namespace gascan
