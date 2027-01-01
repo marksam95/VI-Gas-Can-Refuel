@@ -1,6 +1,9 @@
 #include "prompt_ui.hpp"
 #include "config/mod_config.hpp"
 
+#include <cstdint>
+#include <utility>
+
 namespace gascan {
 
     namespace {
@@ -10,11 +13,13 @@ namespace gascan {
     }
 
     void set_interaction_text(const vise::game::NativeInvoker& inv, int32_t id, const char* text) noexcept {
-        if (id == 0 || !text) return;
+        if (id == 0 || !text || !inv.ready()) return;
         vise::NativeCall nc{};
-        nc.push_i32(id);
-        nc.push_u64(reinterpret_cast<uint64_t>(text));
-        inv.call_raw(kHashViseSetInteractionText, nc);
+        if (!nc.push_i32(id) ||
+            !nc.push_u64(static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(text)))) {
+            return;
+        }
+        (void)inv.call_raw(kHashViseSetInteractionText, nc);
     }
 
     int32_t create_world_prompt(const vise::game::NativeInvoker& inv, vise::Vec3 world_pos, const char* text) noexcept {
@@ -34,12 +39,11 @@ namespace gascan {
     }
 
     void destroy_prompt(const vise::game::NativeInvoker& inv, int32_t& prompt_id) noexcept {
-        if (prompt_id != 0 && inv.ready()) {
-            if (inv.call<bool>(vise::natives::PLAYER::IS_PLAYER_CONTROL_ON, prompt_id)) {
-                inv.call<void>(vise::natives::PLAYER::_UNREGISTER_STANDALONE_INTERACTION, prompt_id);
-            }
+        const int32_t old_id = std::exchange(prompt_id, 0);
+        if (old_id != 0 && inv.ready()) {
+            (void)inv.invoke_void(
+                vise::natives::PLAYER::_UNREGISTER_STANDALONE_INTERACTION, old_id);
         }
-        prompt_id = 0;
     }
 
 } // namespace gascan

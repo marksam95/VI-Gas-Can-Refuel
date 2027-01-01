@@ -2,6 +2,8 @@
 #include "vise_menu.hpp"
 #include "mod_config.hpp"
 #include "../lang/_localization.hpp"
+#include "../vehicle_refuel.hpp"
+#include "../pump_refuel.hpp"
 
 #ifndef NDEBUG
 #include "../gascan_inventory.hpp"
@@ -22,6 +24,7 @@
 #include <string>
 #include <algorithm>
 #include <cstdio>
+#include <mutex>
 
 
 namespace gascan {
@@ -144,8 +147,11 @@ namespace gascan {
         std::atomic<bool> g_pending_alt_key{ true };
         std::atomic<bool> g_pending_hold_mode{ false };
         std::atomic<int32_t> g_pending_hold_ms{ 550 };
+        std::mutex g_pending_mutex;
+        bool g_accept_menu_callbacks = false;
 
-        void seed_atomics_from_config(const ModConfig& cfg) noexcept {
+        void seed_atomics_from_config(const ModConfig& cfg) {
+            std::lock_guard lock(g_pending_mutex);
             g_pending_lang_idx.store(get_locale_menu_index(cfg.language), std::memory_order_relaxed);
             g_pending_capacity.store(static_cast<float>(cfg.gascan_capacity_liters), std::memory_order_relaxed);
             g_pending_pour_rate.store(cfg.pour_rate_liters_per_sec, std::memory_order_relaxed);
@@ -159,26 +165,40 @@ namespace gascan {
             g_pending_hold_ms.store(cfg.hold_duration_ms, std::memory_order_relaxed);
         }
 
-        void VISE_CALL on_capacity_changed(void*, float v) { g_pending_capacity.store(v, std::memory_order_relaxed); g_ui_dirty.store(true, std::memory_order_release); }
-        void VISE_CALL on_pour_rate_changed(void*, float v) { g_pending_pour_rate.store(v, std::memory_order_relaxed); g_ui_dirty.store(true, std::memory_order_release); }
-        void VISE_CALL on_pump_price_changed(void*, float v) { g_pending_pump_price.store(v, std::memory_order_relaxed); g_ui_dirty.store(true, std::memory_order_release); }
-		void VISE_CALL on_pump_dot_radius_changed(void*, float v) { g_pending_pump_dot_radius.store(v, std::memory_order_relaxed); g_ui_dirty.store(true, std::memory_order_release); }
-		void VISE_CALL on_pump_interact_radius_changed(void*, float v) { g_pending_pump_interact_radius.store(v, std::memory_order_relaxed); g_ui_dirty.store(true, std::memory_order_release); }
-        void VISE_CALL on_dot_radius_changed(void*, float v) { g_pending_dot_radius.store(v, std::memory_order_relaxed); g_ui_dirty.store(true, std::memory_order_release); }
-        void VISE_CALL on_interact_radius_changed(void*, float v) { g_pending_interact_radius.store(v, std::memory_order_relaxed); g_ui_dirty.store(true, std::memory_order_release); }
-        void VISE_CALL on_ui_interval_changed(void*, float v) { g_pending_ui_interval.store(v, std::memory_order_relaxed); g_ui_dirty.store(true, std::memory_order_release); }
-        void VISE_CALL on_lock_player_changed(void*, int32_t e) { g_pending_lock_player.store(e != 0, std::memory_order_relaxed); g_ui_dirty.store(true, std::memory_order_release); }
-        void VISE_CALL on_alt_key_changed(void*, int32_t e) { g_pending_alt_key.store(e != 0, std::memory_order_relaxed); g_ui_dirty.store(true, std::memory_order_release); }
-        void VISE_CALL on_hold_mode_changed(void*, int32_t e) { g_pending_hold_mode.store(e != 0, std::memory_order_relaxed); g_ui_dirty.store(true, std::memory_order_release); }
-        void VISE_CALL on_hold_ms_changed(void*, int32_t v) { g_pending_hold_ms.store(v, std::memory_order_relaxed); g_ui_dirty.store(true, std::memory_order_release); }
-        void VISE_CALL on_language_changed(void*, int32_t idx) { g_pending_lang_idx.store(idx, std::memory_order_relaxed); g_ui_dirty.store(true, std::memory_order_release); }
+        template <typename Fn>
+        void update_pending(Fn&& fn) noexcept {
+            std::lock_guard lock(g_pending_mutex);
+            if (!g_accept_menu_callbacks) return;
+            fn();
+            g_ui_dirty.store(true, std::memory_order_release);
+        }
 
-        void VISE_CALL on_add_station_clicked(void*) { g_add_station_req.store(true, std::memory_order_release); }
-        void VISE_CALL on_rem_station_clicked(void*) { g_rem_station_req.store(true, std::memory_order_release); }
-        void VISE_CALL on_reset_settings_clicked(void*) { g_reset_settings_req.store(true, std::memory_order_release); }
-        void VISE_CALL on_reset_overrides_clicked(void*) { g_reset_overrides_req.store(true, std::memory_order_release); }
-        void VISE_CALL on_reset_stations_clicked(void*) { g_reset_stations_req.store(true, std::memory_order_release); }
-        void VISE_CALL on_reset_all_clicked(void*) { g_reset_all_req.store(true, std::memory_order_release); }
+        void VISE_CALL on_capacity_changed(void*, float v) { update_pending([v] { g_pending_capacity.store(v, std::memory_order_relaxed); }); }
+        void VISE_CALL on_pour_rate_changed(void*, float v) { update_pending([v] { g_pending_pour_rate.store(v, std::memory_order_relaxed); }); }
+        void VISE_CALL on_pump_price_changed(void*, float v) { update_pending([v] { g_pending_pump_price.store(v, std::memory_order_relaxed); }); }
+		void VISE_CALL on_pump_dot_radius_changed(void*, float v) { update_pending([v] { g_pending_pump_dot_radius.store(v, std::memory_order_relaxed); }); }
+		void VISE_CALL on_pump_interact_radius_changed(void*, float v) { update_pending([v] { g_pending_pump_interact_radius.store(v, std::memory_order_relaxed); }); }
+        void VISE_CALL on_dot_radius_changed(void*, float v) { update_pending([v] { g_pending_dot_radius.store(v, std::memory_order_relaxed); }); }
+        void VISE_CALL on_interact_radius_changed(void*, float v) { update_pending([v] { g_pending_interact_radius.store(v, std::memory_order_relaxed); }); }
+        void VISE_CALL on_ui_interval_changed(void*, float v) { update_pending([v] { g_pending_ui_interval.store(v, std::memory_order_relaxed); }); }
+        void VISE_CALL on_lock_player_changed(void*, int32_t e) { update_pending([e] { g_pending_lock_player.store(e != 0, std::memory_order_relaxed); }); }
+        void VISE_CALL on_alt_key_changed(void*, int32_t e) { update_pending([e] { g_pending_alt_key.store(e != 0, std::memory_order_relaxed); }); }
+        void VISE_CALL on_hold_mode_changed(void*, int32_t e) { update_pending([e] { g_pending_hold_mode.store(e != 0, std::memory_order_relaxed); }); }
+        void VISE_CALL on_hold_ms_changed(void*, int32_t v) { update_pending([v] { g_pending_hold_ms.store(v, std::memory_order_relaxed); }); }
+        void VISE_CALL on_language_changed(void*, int32_t idx) { update_pending([idx] { g_pending_lang_idx.store(idx, std::memory_order_relaxed); }); }
+
+        template <typename Atomic>
+        void request_menu_action(Atomic& request) noexcept {
+            std::lock_guard lock(g_pending_mutex);
+            if (g_accept_menu_callbacks) request.store(true, std::memory_order_release);
+        }
+
+        void VISE_CALL on_add_station_clicked(void*) { request_menu_action(g_add_station_req); }
+        void VISE_CALL on_rem_station_clicked(void*) { request_menu_action(g_rem_station_req); }
+        void VISE_CALL on_reset_settings_clicked(void*) { request_menu_action(g_reset_settings_req); }
+        void VISE_CALL on_reset_overrides_clicked(void*) { request_menu_action(g_reset_overrides_req); }
+        void VISE_CALL on_reset_stations_clicked(void*) { request_menu_action(g_reset_stations_req); }
+        void VISE_CALL on_reset_all_clicked(void*) { request_menu_action(g_reset_all_req); }
 
 #ifndef NDEBUG
         vise_menu_ext_handle_t g_hdr_debug = 0;
@@ -191,11 +211,22 @@ namespace gascan {
         std::atomic<bool> g_dbg_apply_fuel_req{ false };
         std::atomic<int32_t> g_dbg_can_pct{ 100 };
         std::atomic<bool> g_dbg_give_can_req{ false };
+        bool g_dbg_give_pending = false;
+        uint32_t g_dbg_give_ammo = 0u;
+        int32_t g_dbg_give_pct = 0;
+        double g_dbg_give_delay = 0.0;
+        bool g_dbg_give_removed = false;
 
-        void VISE_CALL on_dbg_liters_changed(void*, int32_t v) { g_dbg_target_liters.store(v, std::memory_order_relaxed); }
-        void VISE_CALL on_dbg_apply_fuel_clicked(void*) { g_dbg_apply_fuel_req.store(true, std::memory_order_release); }
-        void VISE_CALL on_dbg_can_pct_changed(void*, int32_t v) { g_dbg_can_pct.store(v, std::memory_order_relaxed); }
-        void VISE_CALL on_dbg_give_can_clicked(void*) { g_dbg_give_can_req.store(true, std::memory_order_release); }
+        void VISE_CALL on_dbg_liters_changed(void*, int32_t v) {
+            std::lock_guard lock(g_pending_mutex);
+            if (g_accept_menu_callbacks) g_dbg_target_liters.store(v, std::memory_order_relaxed);
+        }
+        void VISE_CALL on_dbg_apply_fuel_clicked(void*) { request_menu_action(g_dbg_apply_fuel_req); }
+        void VISE_CALL on_dbg_can_pct_changed(void*, int32_t v) {
+            std::lock_guard lock(g_pending_mutex);
+            if (g_accept_menu_callbacks) g_dbg_can_pct.store(v, std::memory_order_relaxed);
+        }
+        void VISE_CALL on_dbg_give_can_clicked(void*) { request_menu_action(g_dbg_give_can_req); }
 #endif
 
         const vise_menu_ext_v1* fetch_menu_ext() noexcept {
@@ -205,6 +236,7 @@ namespace gascan {
                 GetProcAddress(hm, "vise_menu_get_ext_v1"));
             const vise_menu_ext_v1* ext = get_ext ? get_ext() : nullptr;
             if (!ext || ext->abi_major != VISE_MENU_EXT_ABI_MAJOR) return nullptr;
+            if (ext->abi_minor < VISE_MENU_EXT_ABI_MINOR) return nullptr;
             if (ext->size < offsetof(vise_menu_ext_v1, register_info)) return nullptr;
             if (!ext->register_submenu || !ext->register_toggle || !ext->register_action ||
                 !ext->register_int || !ext->register_float || !ext->register_list || !ext->register_header) {
@@ -298,7 +330,7 @@ namespace gascan {
             g_ext->set_visible(g_int_hold_ms, vis);
         }
 
-        bool try_attach_menu() noexcept {
+        bool try_attach_menu() {
             if (g_ext) return true;
             const vise_menu_ext_v1* ext = fetch_menu_ext();
             if (!ext) return false;
@@ -401,6 +433,10 @@ namespace gascan {
 #endif
 
             g_ext = ext;
+            {
+                std::lock_guard lock(g_pending_mutex);
+                g_accept_menu_callbacks = true;
+            }
             g_last_applied_locale_code = loc.code;
             g_last_synced_revision = get_config_revision();
             g_last_hold_vis = -1;
@@ -411,13 +447,14 @@ namespace gascan {
 
     } // namespace
 
-    void init_vise_menu(vise::Host host) noexcept {
+    void init_vise_menu(vise::Host host) {
         g_menu_host = host;
         g_attach_retry_timer = 0.0;
         try_attach_menu();
     }
 
     void tick_vise_menu(const vise::game::NativeInvoker& inv, vise::NativeHandle ped, double dt_sec) {
+        if (is_vehicle_refueling_active() || is_pump_refilling_active()) return;
         if (!g_ext) {
             g_attach_retry_timer += dt_sec;
             if (g_attach_retry_timer >= 1.0) {
@@ -447,7 +484,6 @@ namespace gascan {
         }
 
         if (g_reset_all_req.exchange(false, std::memory_order_acq_rel)) {
-            g_ui_dirty.store(false, std::memory_order_relaxed);
             delete_mod_config_file();
             const ModConfig& cfg = get_mod_config();
             seed_atomics_from_config(cfg);
@@ -458,8 +494,7 @@ namespace gascan {
         }
 
         if (g_reset_settings_req.exchange(false, std::memory_order_acq_rel)) {
-            g_ui_dirty.store(false, std::memory_order_relaxed);
-            reset_settings_only();
+            if (!reset_settings_only()) return;
             const ModConfig& cfg = get_mod_config();
             seed_atomics_from_config(cfg);
             sync_menu_rows_from_config(cfg);
@@ -510,18 +545,69 @@ namespace gascan {
                 uint32_t ammo = static_cast<uint32_t>(std::llround((static_cast<double>(pct) / 100.0) * kGasCanMaxAmmo));
                 ammo = std::clamp(ammo, 1u, 1000u);
 
-                alignas(16) vise::NativeHandle guid{};
-                if (inv.call<bool>(vise::natives::WEAPON::_GET_CURRENT_PED_WEAPON_GUID, ped, &guid) &&
-                    (guid.lo != 0 || guid.hi != 0)) {
-                    inv.call<void>(vise::natives::WEAPON::_REMOVE_WEAPON_FROM_PED_BY_GUID, ped, &guid, false, static_cast<uint32_t>(0));
+                g_dbg_give_pending = true;
+                g_dbg_give_ammo = ammo;
+                g_dbg_give_pct = pct;
+                g_dbg_give_delay = 0.0;
+                g_dbg_give_removed = false;
+            }
+            return;
+        }
+
+        if (g_dbg_give_pending) {
+            if (!g_dbg_give_removed) {
+                const auto ready_status =
+                    poll_gascan_inventory_ready(ped);
+                if (ready_status == GasCanAcquireStatus::pending) return;
+                if (ready_status == GasCanAcquireStatus::failed) {
+                    g_menu_host.log(VISE_LOG_WARN,
+                        "[GasCanRefuel][DEBUG] Give Gas Can -> FAILED "
+                        "(ammo inventory node not found)");
+                    g_dbg_give_pending = false;
+                    return;
                 }
 
-                bool ok = submit_gascan_acquire(ped, ammo);
-                char msg[144]{};
-                std::snprintf(msg, sizeof(msg),
-                    "[GasCanRefuel][DEBUG] Give Gas Can (%d%% -> ammo=%u) -> %s",
-                    pct, ammo, ok ? "OK" : "FAILED");
-                g_menu_host.log(VISE_LOG_INFO, msg);
+                alignas(16) vise::NativeHandle guid{};
+                if (inv.call<bool>(
+                        vise::natives::WEAPON::_GET_CURRENT_PED_WEAPON_GUID,
+                        ped, &guid) &&
+                    (guid.lo != 0 || guid.hi != 0)) {
+                    inv.call<void>(
+                        vise::natives::WEAPON::_REMOVE_WEAPON_FROM_PED_BY_GUID,
+                        ped, &guid, false, static_cast<uint32_t>(0));
+                }
+                g_dbg_give_removed = true;
+                g_dbg_give_delay = 0.12;
+                return;
+            }
+
+            g_dbg_give_delay -= dt_sec;
+            if (g_dbg_give_delay <= 0.0) {
+                const auto status =
+                    poll_gascan_acquire(ped, g_dbg_give_ammo);
+                if (status == GasCanAcquireStatus::succeeded) {
+                    char msg[144]{};
+                    std::snprintf(msg, sizeof(msg),
+                        "[GasCanRefuel][DEBUG] Give Gas Can "
+                        "(%d%% -> ammo=%u) -> OK",
+                        g_dbg_give_pct, g_dbg_give_ammo);
+                    g_menu_host.log(VISE_LOG_INFO, msg);
+                    g_dbg_give_pending = false;
+                    g_dbg_give_ammo = 0u;
+                }
+                else if (status == GasCanAcquireStatus::pending) {
+                    g_dbg_give_delay = 0.05;
+                }
+                else {
+                    char msg[144]{};
+                    std::snprintf(msg, sizeof(msg),
+                        "[GasCanRefuel][DEBUG] Give Gas Can "
+                        "(%d%% -> ammo=%u) -> FAILED",
+                        g_dbg_give_pct, g_dbg_give_ammo);
+                    g_menu_host.log(VISE_LOG_WARN, msg);
+                    g_dbg_give_pending = false;
+                    g_dbg_give_ammo = 0u;
+                }
             }
             return;
         }
@@ -529,21 +615,37 @@ namespace gascan {
 
         if (g_ui_dirty.exchange(false, std::memory_order_acq_rel)) {
             ModConfig updated{};
-            updated.language = get_locale_setting_from_menu_index(g_pending_lang_idx.load(std::memory_order_relaxed));
-            updated.gascan_capacity_liters = static_cast<double>(g_pending_capacity.load(std::memory_order_relaxed));
-            updated.pour_rate_liters_per_sec = g_pending_pour_rate.load(std::memory_order_relaxed);
-            updated.pump_price_per_liter = g_pending_pump_price.load(std::memory_order_relaxed);
-			updated.pump_dot_visible_radius_m = g_pending_pump_dot_radius.load(std::memory_order_relaxed);
-			updated.pump_interact_radius_m = g_pending_pump_interact_radius.load(std::memory_order_relaxed);
-            updated.dot_visible_radius_m = g_pending_dot_radius.load(std::memory_order_relaxed);
-            updated.interact_radius_m = g_pending_interact_radius.load(std::memory_order_relaxed);
-            updated.ui_update_interval_sec = static_cast<double>(g_pending_ui_interval.load(std::memory_order_relaxed));
-            updated.lock_player_while_refueling = g_pending_lock_player.load(std::memory_order_relaxed);
-            updated.alternate_key = g_pending_alt_key.load(std::memory_order_relaxed);
-            updated.hold_to_refuel = g_pending_hold_mode.load(std::memory_order_relaxed);
-            updated.hold_duration_ms = g_pending_hold_ms.load(std::memory_order_relaxed);
+            {
+                std::lock_guard lock(g_pending_mutex);
+                updated.language = get_locale_setting_from_menu_index(
+                    g_pending_lang_idx.load(std::memory_order_relaxed));
+                updated.gascan_capacity_liters =
+                    static_cast<double>(g_pending_capacity.load(std::memory_order_relaxed));
+                updated.pour_rate_liters_per_sec =
+                    g_pending_pour_rate.load(std::memory_order_relaxed);
+                updated.pump_price_per_liter =
+                    g_pending_pump_price.load(std::memory_order_relaxed);
+                updated.pump_dot_visible_radius_m =
+                    g_pending_pump_dot_radius.load(std::memory_order_relaxed);
+                updated.pump_interact_radius_m =
+                    g_pending_pump_interact_radius.load(std::memory_order_relaxed);
+                updated.dot_visible_radius_m =
+                    g_pending_dot_radius.load(std::memory_order_relaxed);
+                updated.interact_radius_m =
+                    g_pending_interact_radius.load(std::memory_order_relaxed);
+                updated.ui_update_interval_sec =
+                    static_cast<double>(g_pending_ui_interval.load(std::memory_order_relaxed));
+                updated.lock_player_while_refueling =
+                    g_pending_lock_player.load(std::memory_order_relaxed);
+                updated.alternate_key =
+                    g_pending_alt_key.load(std::memory_order_relaxed);
+                updated.hold_to_refuel =
+                    g_pending_hold_mode.load(std::memory_order_relaxed);
+                updated.hold_duration_ms =
+                    g_pending_hold_ms.load(std::memory_order_relaxed);
+            }
 
-            apply_and_save_mod_config(updated);
+            if (!apply_and_save_mod_config(updated)) return;
 
             const ModConfig& cfg = get_mod_config();
             if (g_ext->set_float && g_flt_dot_radius) {
@@ -569,6 +671,10 @@ namespace gascan {
     }
 
     void shutdown_vise_menu() noexcept {
+        {
+            std::lock_guard lock(g_pending_mutex);
+            g_accept_menu_callbacks = false;
+        }
         if (g_ext) {
             auto unreg_item = [&](vise_menu_ext_handle_t& h) {
                 if (h && g_ext->unregister_item) {

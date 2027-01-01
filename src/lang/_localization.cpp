@@ -196,28 +196,21 @@ namespace gascan {
         else {
             g_active_index = find_locale_index(norm);
         }
-        g_menu_options[0] = g_locales[g_active_index].lang_auto_option.c_str();
     }
 
     const LocalePack& get_active_locale() noexcept {
-        if (!g_initialized) {
-            ensure_initialized();
-        }
         return g_locales[g_active_index];
     }
 
     size_t get_locale_menu_option_count() noexcept {
-        ensure_initialized();
         return g_menu_options.size();
     }
 
     const char* const* get_locale_menu_options() noexcept {
-        ensure_initialized();
         return g_menu_options.data();
     }
 
-    int32_t get_locale_menu_index(std::string_view lang_setting) noexcept {
-        ensure_initialized();
+    int32_t get_locale_menu_index(std::string_view lang_setting) {
         std::string norm = to_lower_copy(trim_copy(lang_setting));
         if (norm.empty() || norm == "auto") return 0;
 
@@ -230,7 +223,6 @@ namespace gascan {
     }
 
     const char* get_locale_setting_from_menu_index(int32_t index) noexcept {
-        ensure_initialized();
         if (index <= 0 || static_cast<size_t>(index) > g_locales.size()) {
             return "auto";
         }
