@@ -83,6 +83,8 @@ namespace gascan {
     };
 
     void update_active_locale(std::string_view lang_setting);
+    bool update_active_locale_from_game(
+        std::string_view lang_setting, uint32_t language_hash);
     const LocalePack& get_active_locale() noexcept;
 
     size_t get_locale_menu_option_count() noexcept;

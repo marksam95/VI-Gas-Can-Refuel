@@ -170,6 +170,24 @@ namespace gascan {
             }
         }
 
+        const char* detect_game_lang_code(uint32_t language_hash) noexcept {
+            switch (language_hash) {
+            case 0x08659ED8u: return "en";
+            case 0x64CB58DAu: return "de";
+            case 0xC15B10C4u: return "es";
+            case 0xA39448F0u: return "es-mx";
+            case 0xAA176149u: return "fr";
+            case 0x16E0B732u: return "it";
+            case 0x0FFE1DB5u: return "pl";
+            case 0xBCC4F740u: return "pt-br";
+            case 0xCF079985u: return "ru";
+            case 0x1A5A82DAu: return "zh-tw";
+            case 0xB45136C5u: return "zh-cn";
+            case 0x05EB1317u: return "ko";
+            default: return nullptr;
+            }
+        }
+
         size_t find_locale_index(std::string_view code) noexcept {
             std::string norm = to_lower_copy(trim_copy(code));
             for (size_t i = 0; i < g_locales.size(); ++i) {
@@ -196,6 +214,22 @@ namespace gascan {
         else {
             g_active_index = find_locale_index(norm);
         }
+    }
+
+    bool update_active_locale_from_game(
+        std::string_view lang_setting, uint32_t language_hash) {
+        ensure_initialized();
+        const std::string norm = to_lower_copy(trim_copy(lang_setting));
+        if (!norm.empty() && norm != "auto") return false;
+
+        const char* code = detect_game_lang_code(language_hash);
+        if (code == nullptr) code = detect_system_lang_code();
+
+        const size_t next_index = find_locale_index(code);
+        if (next_index == g_active_index) return false;
+        g_active_index = next_index;
+        g_menu_options[0] = g_locales[g_active_index].lang_auto_option.c_str();
+        return true;
     }
 
     const LocalePack& get_active_locale() noexcept {

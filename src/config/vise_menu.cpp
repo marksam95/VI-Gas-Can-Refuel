@@ -95,6 +95,9 @@ namespace gascan {
         uint32_t g_last_synced_revision = 0u;
         int g_last_hold_vis = -1;
         std::string g_last_applied_locale_code;
+        double g_game_language_poll_timer = 0.0;
+        bool g_game_was_paused = false;
+        bool g_pending_menu_locale_refresh = false;
 
         vise_menu_ext_handle_t g_sub_main = 0;
         vise_menu_ext_handle_t g_hdr_fuel = 0;
@@ -454,7 +457,32 @@ namespace gascan {
     }
 
     void tick_vise_menu(const vise::game::NativeInvoker& inv, vise::NativeHandle ped, double dt_sec) {
-        if (is_vehicle_refueling_active() || is_pump_refilling_active()) return;
+        const bool pause_open =
+            inv.call<int>(vise::natives::MISC::_GET_PAUSE_STATE_FLAGS) != 0;
+        if (pause_open) {
+            g_game_was_paused = true;
+            g_game_language_poll_timer = 0.0;
+        }
+        else {
+            g_game_language_poll_timer += dt_sec;
+            if (g_game_language_poll_timer >= 1.0 &&
+                (!g_game_was_paused || g_game_language_poll_timer >= 2.0) &&
+                get_mod_config().language == "auto") {
+                g_game_language_poll_timer = 0.0;
+                g_game_was_paused = false;
+                vise::NativeCall call{};
+                if (inv.call_raw(
+                        vise::natives::LOCALIZATION::GET_CURRENT_LANGUAGE,
+                        call) &&
+                    call.ctx.return_count != 0u &&
+                    update_active_locale_from_game(
+                        get_mod_config().language,
+                        static_cast<uint32_t>(call.return_u64()))) {
+                    g_pending_menu_locale_refresh = true;
+                }
+            }
+        }
+
         if (!g_ext) {
             g_attach_retry_timer += dt_sec;
             if (g_attach_retry_timer >= 1.0) {
@@ -462,6 +490,10 @@ namespace gascan {
                 try_attach_menu();
             }
             if (!g_ext) return;
+        }
+        if (g_pending_menu_locale_refresh && !pause_open) {
+            g_pending_menu_locale_refresh = false;
+            refresh_menu_texts(true);
         }
 
         if (g_add_station_req.exchange(false, std::memory_order_acq_rel)) {
@@ -722,6 +754,9 @@ namespace gascan {
         }
         g_last_hold_vis = -1;
         g_last_synced_revision = 0u;
+        g_game_language_poll_timer = 0.0;
+        g_game_was_paused = false;
+        g_pending_menu_locale_refresh = false;
         g_last_applied_locale_code.clear();
         g_menu_host = vise::Host(nullptr);
     }
