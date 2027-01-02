@@ -14,7 +14,7 @@ A gameplay mod for larp based **VISE** that lets you manually refuel vehicles us
 - **Electric Vehicle Filter**: Automatically ignores electric vehicles that do not use petrol tanks.
 - **Safe Input Lock**: Disables weapon switching, dropping, firing, phone, and vehicle entry while pouring so the can cannot be lost or duplicated mid-refuel (camera look, map, and pause remain available).
 - **In-Game VISE Menu & Hot-Reloadable Config (`GasCanRefuel.ini`)**: Adjust all settings live via **VISE Menu → Extensions & Custom Menus → GasCan Refuel** or by editing `GasCanRefuel.ini` directly, including adding/removing Gas Can refill points on the spot, granular resets, and per-vehicle fuel cap overrides.
-- **Built-In Localization**: Automatically detects your system UI language (`Language = auto`) or lets you switch languages live from the menu or config file.
+- **Built-In Localization**: Automatically detects your active game language (`Language = auto`, falling back to your Windows UI language) or lets you switch languages live from the menu or config file.
 
 ---
 
@@ -50,7 +50,7 @@ A gameplay mod for larp based **VISE** that lets you manually refuel vehicles us
 
 ```ini
 [Settings]
-; Menu and custom prompt language: auto = detect Windows UI language, or ISO code like en, it (default: auto)
+; Menu and custom prompt language: auto = detect active game language (with Windows UI fallback), or ISO code like en, it (default: auto)
 Language = auto
 
 ; Total Gas Can capacity in liters (default: 15.0)

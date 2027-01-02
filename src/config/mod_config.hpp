@@ -37,7 +37,7 @@ namespace gascan {
         float z = 0.0f;
     };
 
-    void init_mod_config(vise::Host host) noexcept;
+    void init_mod_config(vise::Host host);
     void poll_hot_reload_config(double dt_sec);
 
     const ModConfig& get_mod_config() noexcept;
@@ -47,8 +47,8 @@ namespace gascan {
     const std::vector<GasStationEntry>& get_gas_stations() noexcept;
     bool find_nearest_gas_station(vise::Vec3 pos, float max_dist_2d, GasStationEntry& out_station) noexcept;
 
-    void apply_and_save_mod_config(const ModConfig& new_cfg);
-    void reset_settings_only();
+    bool apply_and_save_mod_config(const ModConfig& new_cfg);
+    bool reset_settings_only();
     void reset_fuel_cap_overrides_only();
     void reset_gas_stations_only();
     void delete_mod_config_file();

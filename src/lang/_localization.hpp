@@ -83,11 +83,13 @@ namespace gascan {
     };
 
     void update_active_locale(std::string_view lang_setting);
+    bool update_active_locale_from_game(
+        std::string_view lang_setting, uint32_t language_hash);
     const LocalePack& get_active_locale() noexcept;
 
     size_t get_locale_menu_option_count() noexcept;
     const char* const* get_locale_menu_options() noexcept;
-    int32_t get_locale_menu_index(std::string_view lang_setting) noexcept;
+    int32_t get_locale_menu_index(std::string_view lang_setting);
     const char* get_locale_setting_from_menu_index(int32_t index) noexcept;
 
 } // namespace gascan
