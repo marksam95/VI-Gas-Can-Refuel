@@ -4,6 +4,7 @@
 #include "lang/_localization.hpp"
 #include "prompt_ui.hpp"
 #include "vehicle_fuel.hpp"
+#include "pump_refuel.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -22,11 +23,15 @@ namespace gascan {
         uint32_t g_prompt_revision = 0u;
         bool g_prompt_is_hold_ui = false;
         float g_hold_progress = 0.0f;
+        bool g_player_lock_applied = false;
 
         bool g_is_refueling = false;
         double g_refuel_elapsed = 0.0;
         double g_tracked_can_liters = -1.0;
         double g_ui_timer = 0.0;
+        double g_session_can_capacity_liters = 15.0;
+        float g_session_pour_rate_liters_per_sec = 0.5f;
+        bool g_session_hold_mode = false;
 
         bool g_pending_give = false;
         uint32_t g_pending_give_ammo = 0;
@@ -35,8 +40,9 @@ namespace gascan {
         double g_pending_drop_timer = 0.0;
 
         int64_t liters_to_ammo(double liters) noexcept {
-            double cap_liters = std::max(0.1, get_mod_config().gascan_capacity_liters);
-            return static_cast<int64_t>(std::llround((liters / cap_liters) * kGasCanMaxAmmo));
+            const double cap_liters = std::max(0.1, g_session_can_capacity_liters);
+            return static_cast<int64_t>(std::llround((liters / cap_liters) *
+                kGasCanMaxAmmo));
         }
 
         bool is_interaction_action_index(size_t idx, bool include_enter_key) noexcept {
@@ -64,16 +70,12 @@ namespace gascan {
         }
 
         bool is_interact_key_held(const vise::game::NativeInvoker& inv) noexcept {
-            const uintptr_t base = get_game_base();
-            constexpr uintptr_t kRvaActionHashes = 0x06191240u;
             constexpr size_t kActionCount = 858u;
-            if (base == 0u || !is_mem_readable(base + kRvaActionHashes, kActionCount * sizeof(uint32_t))) return false;
-
             const bool include_enter = !get_mod_config().alternate_key;
-            const auto* tbl = reinterpret_cast<const uint32_t*>(base + kRvaActionHashes);
             for (size_t i = 1; i < kActionCount; ++i) {
                 if (!is_interaction_action_index(i, include_enter)) continue;
-                uint32_t h = tbl[i];
+                uint32_t h = 0;
+                if (!get_action_hash(i, h)) return false;
                 if (h != 0u && inv.call<bool>(vise::natives::PAD::IS_CONTROL_PRESSED, 0, h)) {
                     return true;
                 }
@@ -85,44 +87,53 @@ namespace gascan {
             if (lock && !get_mod_config().lock_player_while_refueling) {
                 return;
             }
+            if (!lock && !g_player_lock_applied) return;
 
             constexpr int32_t kKeepCameraFlag = 256;
             inv.call<void>(vise::natives::PLAYER::SET_PLAYER_CONTROL, 0, !lock, lock ? kKeepCameraFlag : 0);
 
-            if (!ped.valid()) return;
-
             if (!lock) {
-                inv.call<void>(vise::natives::WEAPON::_ENABLE_WEAPON_SELECTION_FOR_PED, ped);
+                g_player_lock_applied = false;
+                if (ped.valid()) {
+                    inv.call<void>(
+                        vise::natives::WEAPON::_ENABLE_WEAPON_SELECTION_FOR_PED, ped);
+                }
                 return;
             }
 
+            g_player_lock_applied = true;
+            if (!ped.valid()) return;
             if (inv.call<int>(vise::natives::MISC::_GET_PAUSE_STATE_FLAGS) != 0) return;
 
             inv.call<void>(vise::natives::WEAPON::_DISABLE_WEAPON_SELECTION_FOR_PED, ped, true);
             inv.call<void>(vise::natives::PLAYER::DISABLE_PLAYER_FIRING, 0, true);
 
-            const uintptr_t base = get_game_base();
-            constexpr uintptr_t kRvaActionHashes = 0x06191240u;
             constexpr size_t kActionCount = 858u;
-            if (base == 0u || !is_mem_readable(base + kRvaActionHashes, kActionCount * sizeof(uint32_t))) return;
-
-            const auto* tbl = reinterpret_cast<const uint32_t*>(base + kRvaActionHashes);
             for (size_t i = 1; i < kActionCount; ++i) {
                 if (is_allowed_action_index(i)) continue;
-                uint32_t h = tbl[i];
+                uint32_t h = 0;
+                if (!get_action_hash(i, h)) return;
                 if (h != 0u) {
                     inv.call<void>(vise::natives::PAD::DISABLE_CONTROL_ACTION, 0, h, true);
                 }
             }
         }
 
-        void cleanup_prompt(const vise::game::NativeInvoker& inv) noexcept {
+        void remove_and_queue_gascan(const vise::game::NativeInvoker& inv,
+            vise::NativeHandle ped, int64_t remaining_ammo) noexcept;
+
+        void cleanup_prompt(const vise::game::NativeInvoker& inv,
+            bool finalize_can = true) noexcept {
             if (g_is_refueling) {
                 auto ped = inv.call<vise::NativeHandle>(vise::natives::PLAYER::PLAYER_PED_ID);
                 if (ped.valid()) {
                     inv.call<void>(vise::natives::PED::_CLEAR_FORCED_FACING, ped);
                 }
                 set_refuel_player_lock(inv, ped, false);
+                if (finalize_can) {
+                    remove_and_queue_gascan(
+                        inv, ped, liters_to_ammo(g_tracked_can_liters));
+                }
             }
             destroy_prompt(inv, g_prompt_id);
             g_was_pressed = false;
@@ -175,8 +186,7 @@ namespace gascan {
         bool process_pending_gascan_actions(const vise::game::NativeInvoker& inv, vise::NativeHandle ped, bool in_veh, double dt_sec) noexcept {
             if (g_pending_give) {
                 if (in_veh) {
-                    g_pending_give = false;
-                    g_pending_give_ammo = 0u;
+                    return true;
                 }
                 else {
                     g_pending_give_timer -= dt_sec;
@@ -184,14 +194,28 @@ namespace gascan {
                         uint32_t qty = g_pending_give_ammo;
                         g_pending_give = false;
                         g_pending_give_ammo = 0u;
-                        bool ok = submit_gascan_acquire(ped, qty);
-                        if (ok && g_drop_after_give) {
+                        const auto status = poll_gascan_acquire(ped, qty);
+                        const bool ok =
+                            status == GasCanAcquireStatus::succeeded;
+                        if (status == GasCanAcquireStatus::pending) {
+                            g_pending_give = true;
+                            g_pending_give_ammo = qty;
+                            g_pending_give_timer = 0.0;
+                        }
+                        else if (ok && g_drop_after_give) {
                             g_drop_after_give = false;
                             g_pending_drop_timer = 0.15;
                         }
-                        char log_buf[128]{};
-                        std::snprintf(log_buf, sizeof(log_buf), "[GasCanRefuel] submit_gascan_acquire(ammo=%u) -> %s", qty, ok ? "OK" : "FAILED");
-                        g_host.log(VISE_LOG_DEBUG, log_buf);
+                        else if (!ok) {
+                            g_drop_after_give = false;
+                            g_pending_give = false;
+                            g_pending_give_ammo = 0u;
+                        }
+                        if (status != GasCanAcquireStatus::pending) {
+                            char log_buf[128]{};
+                            std::snprintf(log_buf, sizeof(log_buf), "[GasCanRefuel] submit_gascan_acquire(ammo=%u) -> %s", qty, ok ? "OK" : "FAILED");
+                            g_host.log(VISE_LOG_DEBUG, log_buf);
+                        }
                     }
                 }
                 return true;
@@ -215,8 +239,9 @@ namespace gascan {
             uint32_t weapon = inv.call<uint32_t>(vise::natives::WEAPON::GET_SELECTED_PED_WEAPON, ped);
             if (in_veh || (!g_is_refueling && weapon != kGasCanWeaponHash)) return false;
 
-            out_veh = find_nearest_vehicle(inv);
+            out_veh = g_is_refueling ? g_prompt_veh : find_nearest_vehicle(inv);
             if (!out_veh.valid()) return false;
+            if (!inv.call<bool>(vise::natives::ENTITY::DOES_ENTITY_EXIST, out_veh)) return false;
 
             inv.call<void>(vise::natives::VEHICLE::_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL, out_veh, &out_cap, &out_lvl);
             if (out_cap <= 0.1f || is_electric_vehicle(inv, out_veh)) return false;
@@ -261,11 +286,12 @@ namespace gascan {
             return true;
         }
         bool sync_refuel_prompt(const vise::game::NativeInvoker& inv, vise::NativeHandle veh, vise::Vec3 cap_world, bool can_interact) noexcept {
-            bool prompt_valid = (g_prompt_id != 0) && inv.call<bool>(vise::natives::PLAYER::IS_PLAYER_CONTROL_ON, g_prompt_id);
+            bool prompt_valid = g_prompt_id != 0;
             uint32_t rev = get_config_revision();
             const auto& cfg = get_mod_config();
             const auto& loc = get_active_locale();
-            bool want_hold_ui = cfg.hold_to_refuel;
+            bool want_hold_ui =
+                g_is_refueling ? g_session_hold_mode : cfg.hold_to_refuel;
 
             if (!prompt_valid || g_prompt_veh.lo != veh.lo || g_prompt_veh.hi != veh.hi ||
                 g_prompt_revision != rev || g_prompt_is_hold_ui != want_hold_ui) {
@@ -308,6 +334,9 @@ namespace gascan {
             }
             g_tracked_can_liters = (static_cast<double>(start_ammo) / kGasCanMaxAmmo) * cfg.gascan_capacity_liters;
             g_is_refueling = true;
+            g_session_can_capacity_liters = cfg.gascan_capacity_liters;
+            g_session_pour_rate_liters_per_sec = cfg.pour_rate_liters_per_sec;
+            g_session_hold_mode = cfg.hold_to_refuel;
             g_refuel_elapsed = 0.0;
             g_hold_progress = 0.0f;
             g_ui_timer = cfg.ui_update_interval_sec;
@@ -358,7 +387,7 @@ namespace gascan {
             if (!g_is_refueling) {
                 start_refueling(inv, ped, cap_world, lvl, cap);
             }
-            else if (!cfg.hold_to_refuel) {
+            else if (!g_session_hold_mode) {
                 stop_refueling(inv, ped, get_active_locale().prompt_refuel.c_str());
             }
         }
@@ -370,7 +399,7 @@ namespace gascan {
             const auto& cfg = get_mod_config();
             const auto& loc = get_active_locale();
             set_refuel_player_lock(inv, ped, true);
-            if (cfg.hold_to_refuel && !is_interact_key_held(inv)) {
+            if (g_session_hold_mode && !is_interact_key_held(inv)) {
                 stop_refueling(inv, ped, loc.prompt_refuel.c_str());
                 return;
             }
@@ -399,7 +428,9 @@ namespace gascan {
             }
 
             double space_in_tank = static_cast<double>(cap - lvl);
-            double poured = std::min({ static_cast<double>(cfg.pour_rate_liters_per_sec) * dt_sec, space_in_tank, g_tracked_can_liters });
+            double poured = std::min({
+                static_cast<double>(g_session_pour_rate_liters_per_sec) * dt_sec,
+                space_in_tank, g_tracked_can_liters });
 
             float new_lvl = static_cast<float>(lvl + poured);
             float new_frac = std::clamp(new_lvl / cap, 0.0f, 1.0f);
@@ -408,7 +439,7 @@ namespace gascan {
             g_ui_timer += dt_sec;
             if (g_ui_timer >= cfg.ui_update_interval_sec) {
                 g_ui_timer = 0.0;
-                double cap_liters = std::max(0.1, cfg.gascan_capacity_liters);
+                double cap_liters = std::max(0.1, g_session_can_capacity_liters);
                 char label[96]{};
                 std::snprintf(label, sizeof(label), "%s [%.1f/%.1f L | %s %.1f L (%.1f%%)]",
                     loc.prompt_stop.c_str(), new_lvl, cap, loc.prompt_can.c_str(),
@@ -424,8 +455,14 @@ namespace gascan {
     }
 
     void tick_vehicle_refuel(const vise::game::NativeInvoker& inv, vise::NativeHandle ped, bool in_veh, double dt_sec) {
+        if (is_pump_refilling_active()) return;
         if (process_pending_gascan_actions(inv, ped, in_veh, dt_sec)) return;
-        if (inv.call<int>(vise::natives::MISC::_GET_PAUSE_STATE_FLAGS) != 0) return;
+        if (inv.call<int>(vise::natives::MISC::_GET_PAUSE_STATE_FLAGS) != 0) {
+            if (g_is_refueling) {
+                cleanup_prompt(inv);
+            }
+            return;
+        }
 
         vise::NativeHandle veh{};
         vise::Vec3 cap_world{};
@@ -441,8 +478,22 @@ namespace gascan {
     }
 
     void shutdown_vehicle_refuel(const vise::game::NativeInvoker& inv) noexcept {
-        cleanup_prompt(inv);
+        if (g_pending_give && inv.ready()) {
+            if (auto ped = inv.call<vise::NativeHandle>(
+                    vise::natives::PLAYER::PLAYER_PED_ID);
+                ped.valid()) {
+                (void)submit_gascan_acquire(ped, g_pending_give_ammo);
+            }
+        }
+        g_pending_give = false;
+        g_pending_give_ammo = 0u;
+        g_pending_drop_timer = 0.0;
+        cleanup_prompt(inv, false);
         g_host = vise::Host(nullptr);
+    }
+
+    bool is_vehicle_refueling_active() noexcept {
+        return g_is_refueling || g_pending_give || g_pending_drop_timer > 0.0;
     }
 
 } // namespace gascan

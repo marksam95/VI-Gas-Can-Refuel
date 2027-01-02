@@ -21,6 +21,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <stdexcept>
 #include <unordered_map>
 #include <vector>
 
@@ -172,7 +173,8 @@ namespace gascan {
                 &hMod
             );
             char path_buf[MAX_PATH]{};
-            GetModuleFileNameA(hMod, path_buf, MAX_PATH);
+            const DWORD path_len = GetModuleFileNameA(hMod, path_buf, MAX_PATH);
+            if (hMod == nullptr || path_len == 0 || path_len >= MAX_PATH) return {};
             std::filesystem::path p(path_buf);
             return p.parent_path() / "GasCanRefuel.ini";
         }
@@ -230,10 +232,12 @@ namespace gascan {
             return oss.str();
         }
 
-        void write_full_ini(const std::filesystem::path& file_path, const ModConfig& cfg,
+        bool write_full_ini(const std::filesystem::path& file_path, const ModConfig& cfg,
             const std::string& overrides_block, const std::string& stations_block) {
-            std::ofstream out(file_path, std::ios::out | std::ios::trunc);
-            if (!out.is_open()) return;
+            std::filesystem::path temp_path = file_path;
+            temp_path += ".tmp";
+            std::ofstream out(temp_path, std::ios::out | std::ios::trunc);
+            if (!out.is_open()) return false;
 
             out << "; GasCanRefuel - Configuration File (Hot-Reloadable)\n\n"
                 << "[Settings]\n"
@@ -284,10 +288,21 @@ namespace gascan {
                 out << get_default_stations_clean_block();
             }
             out.flush();
+            if (!out) return false;
+            out.close();
+            if (!out) return false;
+            if (MoveFileExW(temp_path.c_str(), file_path.c_str(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0) {
+                return true;
+            }
+            std::error_code ignored;
+            std::filesystem::remove(temp_path, ignored);
+            return false;
         }
 
-        void write_default_ini(const std::filesystem::path& file_path) {
-            write_full_ini(file_path, ModConfig{}, std::string{}, get_default_stations_clean_block());
+        bool write_default_ini(const std::filesystem::path& file_path) {
+            return write_full_ini(
+                file_path, ModConfig{}, std::string{}, get_default_stations_clean_block());
         }
 
         bool parse_bool_value(const std::string& val, bool fallback) {
@@ -297,9 +312,44 @@ namespace gascan {
             return fallback;
         }
 
+        bool parse_finite_double(const std::string& text, double& out) {
+            try {
+                size_t consumed = 0;
+                const double parsed = std::stod(text, &consumed);
+                if (consumed != text.size() || !std::isfinite(parsed)) return false;
+                out = parsed;
+                return true;
+            }
+            catch (const std::invalid_argument&) {
+                return false;
+            }
+            catch (const std::out_of_range&) {
+                return false;
+            }
+        }
+
+        bool parse_int32(const std::string& text, int32_t& out) {
+            try {
+                size_t consumed = 0;
+                const long parsed = std::stol(text, &consumed);
+                if (consumed != text.size() ||
+                    parsed < INT32_MIN || parsed > INT32_MAX) {
+                    return false;
+                }
+                out = static_cast<int32_t>(parsed);
+                return true;
+            }
+            catch (const std::invalid_argument&) {
+                return false;
+            }
+            catch (const std::out_of_range&) {
+                return false;
+            }
+        }
+
     } // namespace
 
-    void init_mod_config(vise::Host host) noexcept {
+    void init_mod_config(vise::Host host) {
         g_cfg_host = host;
         g_gas_stations = make_default_gas_stations();
         update_active_locale(g_config.language);
@@ -360,10 +410,17 @@ namespace gascan {
 
         std::error_code ec;
         const auto file_path = get_ini_file_path();
+        if (file_path.empty()) {
+            g_cfg_host.log(VISE_LOG_ERROR, "[GasCanRefuel] Could not resolve GasCanRefuel.ini path.");
+            return;
+        }
 
         if (!std::filesystem::exists(file_path, ec)) {
             if (!g_ini_loaded_once) {
-                write_default_ini(file_path);
+                if (!write_default_ini(file_path)) {
+                    g_cfg_host.log(VISE_LOG_ERROR, "[GasCanRefuel] Failed to create GasCanRefuel.ini.");
+                    return;
+                }
                 g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
                 g_ini_loaded_once = true;
                 update_active_locale(g_config.language);
@@ -419,35 +476,57 @@ namespace gascan {
                         ++settings_keys_found;
                     }
                     else if (key_low == "gascancapacityliters") {
-                        parsed_cfg.gascan_capacity_liters = std::clamp(std::stod(val_str), 1.0, 200.0);
+                        double value = 0.0;
+                        if (!parse_finite_double(val_str, value)) continue;
+                        parsed_cfg.gascan_capacity_liters = std::clamp(value, 1.0, 200.0);
                         ++settings_keys_found;
                     }
                     else if (key_low == "pourrateliterspersec") {
-                        parsed_cfg.pour_rate_liters_per_sec = std::clamp(std::stof(val_str), 0.05f, 25.0f);
+                        double value = 0.0;
+                        if (!parse_finite_double(val_str, value)) continue;
+                        parsed_cfg.pour_rate_liters_per_sec = std::clamp(
+                            static_cast<float>(value), 0.05f, 25.0f);
                         ++settings_keys_found;
                     }
                     else if (key_low == "pumppriceperliter") {
-                        parsed_cfg.pump_price_per_liter = std::clamp(std::stof(val_str), 0.0f, 50.0f);
+                        double value = 0.0;
+                        if (!parse_finite_double(val_str, value)) continue;
+                        parsed_cfg.pump_price_per_liter = std::clamp(
+                            static_cast<float>(value), 0.0f, 50.0f);
                         ++settings_keys_found;
                     }
                     else if (key_low == "dotvisibleradiusm") {
-                        parsed_cfg.dot_visible_radius_m = std::clamp(std::stof(val_str), 1.0f, 15.0f);
+                        double value = 0.0;
+                        if (!parse_finite_double(val_str, value)) continue;
+                        parsed_cfg.dot_visible_radius_m = std::clamp(
+                            static_cast<float>(value), 1.0f, 15.0f);
                         ++settings_keys_found;
                     }
                     else if (key_low == "interactradiusm") {
-                        parsed_cfg.interact_radius_m = std::clamp(std::stof(val_str), 0.5f, 5.0f);
+                        double value = 0.0;
+                        if (!parse_finite_double(val_str, value)) continue;
+                        parsed_cfg.interact_radius_m = std::clamp(
+                            static_cast<float>(value), 0.5f, 5.0f);
                         ++settings_keys_found;
                     }
                     else if (key_low == "pumpdotvisibleradiusm") {
-                        parsed_cfg.pump_dot_visible_radius_m = std::clamp(std::stof(val_str), 1.0f, 15.0f);
+                        double value = 0.0;
+                        if (!parse_finite_double(val_str, value)) continue;
+                        parsed_cfg.pump_dot_visible_radius_m = std::clamp(
+                            static_cast<float>(value), 1.0f, 15.0f);
                         ++settings_keys_found;
                     }
                     else if (key_low == "pumpinteractradiusm") {
-                        parsed_cfg.pump_interact_radius_m = std::clamp(std::stof(val_str), 0.5f, 5.0f);
+                        double value = 0.0;
+                        if (!parse_finite_double(val_str, value)) continue;
+                        parsed_cfg.pump_interact_radius_m = std::clamp(
+                            static_cast<float>(value), 0.5f, 5.0f);
                         ++settings_keys_found;
                     }
                     else if (key_low == "uiupdateintervalsec") {
-                        parsed_cfg.ui_update_interval_sec = std::clamp(std::stod(val_str), 0.05, 2.0);
+                        double value = 0.0;
+                        if (!parse_finite_double(val_str, value)) continue;
+                        parsed_cfg.ui_update_interval_sec = std::clamp(value, 0.05, 2.0);
                         ++settings_keys_found;
                     }
                     else if (key_low == "lockplayerwhilerefueling") {
@@ -463,11 +542,15 @@ namespace gascan {
                         ++settings_keys_found;
                     }
                     else if (key_low == "holddurationms") {
-                        parsed_cfg.hold_duration_ms = std::clamp(std::stoi(val_str), 100, 10000);
+                        int32_t value = 0;
+                        if (!parse_int32(val_str, value)) continue;
+                        parsed_cfg.hold_duration_ms = std::clamp(value, 100, 10000);
                         ++settings_keys_found;
                     }
                 }
-                catch (...) {}
+                catch (const std::exception& e) {
+                    g_cfg_host.log(VISE_LOG_WARN, e.what());
+                }
             }
             else if (current_section == "fuelcapoverrides" || current_section == "overrides") {
                 FuelCapOverride ov{};
@@ -485,7 +568,12 @@ namespace gascan {
                             parsed_overrides[model_hash] = ov;
                         }
                     }
-                    catch (...) {}
+                    catch (const std::invalid_argument&) {
+                        continue;
+                    }
+                    catch (const std::out_of_range&) {
+                        continue;
+                    }
                 }
                 else {
                     uint64_t name_hash = murmur3_64_model(key_str.c_str());
@@ -527,13 +615,29 @@ namespace gascan {
             std::string raw_stations = saw_stations_section
                 ? extract_raw_section(file_path, "gasstations", "stations")
                 : get_default_stations_clean_block();
-            write_full_ini(file_path, g_config, raw_overrides, raw_stations);
+            if (!write_full_ini(file_path, g_config, raw_overrides, raw_stations)) {
+                g_cfg_host.log(VISE_LOG_ERROR, "[GasCanRefuel] Failed to migrate GasCanRefuel.ini.");
+                return;
+            }
             g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
             g_cfg_host.log(VISE_LOG_INFO, "[GasCanRefuel] Migrated GasCanRefuel.ini with new settings/sections.");
         }
     }
 
-    void apply_and_save_mod_config(const ModConfig& new_cfg) {
+    bool apply_and_save_mod_config(const ModConfig& new_cfg) {
+        if (!std::isfinite(new_cfg.gascan_capacity_liters) ||
+            !std::isfinite(new_cfg.pour_rate_liters_per_sec) ||
+            !std::isfinite(new_cfg.pump_price_per_liter) ||
+            !std::isfinite(new_cfg.dot_visible_radius_m) ||
+            !std::isfinite(new_cfg.interact_radius_m) ||
+            !std::isfinite(new_cfg.pump_dot_visible_radius_m) ||
+            !std::isfinite(new_cfg.pump_interact_radius_m) ||
+            !std::isfinite(new_cfg.ui_update_interval_sec)) {
+            g_cfg_host.log(VISE_LOG_ERROR,
+                "[GasCanRefuel] Refused to apply non-finite configuration.");
+            return false;
+        }
+
         ModConfig clamped = new_cfg;
         if (clamped.language.empty()) clamped.language = "auto";
         clamped.gascan_capacity_liters = std::clamp(clamped.gascan_capacity_liters, 1.0, 200.0);
@@ -554,30 +658,43 @@ namespace gascan {
 
         std::error_code ec;
         const auto file_path = get_ini_file_path();
+        if (file_path.empty()) {
+            g_cfg_host.log(VISE_LOG_ERROR, "[GasCanRefuel] Could not resolve GasCanRefuel.ini path.");
+            return false;
+        }
         std::string raw_overrides = extract_raw_section(file_path, "fuelcapoverrides", "overrides");
         std::string raw_stations = extract_raw_section(file_path, "gasstations", "stations");
 
-        write_full_ini(file_path, clamped, raw_overrides, raw_stations);
+        if (!write_full_ini(file_path, clamped, raw_overrides, raw_stations)) {
+            g_cfg_host.log(VISE_LOG_ERROR, "[GasCanRefuel] Failed to save GasCanRefuel.ini.");
+            return false;
+        }
 
         g_config = clamped;
         g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
         g_ini_loaded_once = true;
         update_active_locale(g_config.language);
         ++g_config_revision;
+        return true;
     }
 
-    void reset_settings_only() {
-        apply_and_save_mod_config(ModConfig{});
+    bool reset_settings_only() {
+        if (!apply_and_save_mod_config(ModConfig{})) return false;
         g_cfg_host.log(VISE_LOG_INFO, "[GasCanRefuel] Settings reset to defaults (overrides and stations preserved).");
+        return true;
     }
 
     void reset_fuel_cap_overrides_only() {
         std::error_code ec;
         const auto file_path = get_ini_file_path();
+        if (file_path.empty()) return;
         std::string raw_stations = extract_raw_section(file_path, "gasstations", "stations");
 
+        if (!write_full_ini(file_path, g_config, std::string{}, raw_stations)) {
+            g_cfg_host.log(VISE_LOG_ERROR, "[GasCanRefuel] Failed to reset fuel cap overrides.");
+            return;
+        }
         g_cap_overrides.clear();
-        write_full_ini(file_path, g_config, std::string{}, raw_stations);
 
         g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
         g_ini_loaded_once = true;
@@ -589,10 +706,16 @@ namespace gascan {
     void reset_gas_stations_only() {
         std::error_code ec;
         const auto file_path = get_ini_file_path();
+        if (file_path.empty()) return;
         std::string raw_overrides = extract_raw_section(file_path, "fuelcapoverrides", "overrides");
 
-        g_gas_stations = make_default_gas_stations();
-        write_full_ini(file_path, g_config, raw_overrides, get_default_stations_clean_block());
+        const auto defaults = make_default_gas_stations();
+        if (!write_full_ini(
+                file_path, g_config, raw_overrides, get_default_stations_clean_block())) {
+            g_cfg_host.log(VISE_LOG_ERROR, "[GasCanRefuel] Failed to reset gas stations.");
+            return;
+        }
+        g_gas_stations = defaults;
 
         g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
         g_ini_loaded_once = true;
@@ -604,14 +727,15 @@ namespace gascan {
     void delete_mod_config_file() {
         std::error_code ec;
         const auto file_path = get_ini_file_path();
-        if (std::filesystem::exists(file_path, ec)) {
-            std::filesystem::remove(file_path, ec);
+        if (file_path.empty()) return;
+        const auto default_stations = make_default_gas_stations();
+        if (!write_default_ini(file_path)) {
+            g_cfg_host.log(VISE_LOG_ERROR, "[GasCanRefuel] Failed to recreate GasCanRefuel.ini.");
+            return;
         }
-
         g_config = ModConfig{};
         g_cap_overrides.clear();
-        g_gas_stations = make_default_gas_stations();
-        write_default_ini(file_path);
+        g_gas_stations = default_stations;
         g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
         g_ini_loaded_once = true;
         update_active_locale(g_config.language);
@@ -640,6 +764,7 @@ namespace gascan {
 
         std::error_code ec;
         const auto file_path = get_ini_file_path();
+        if (file_path.empty()) return;
         std::string raw_overrides = extract_raw_section(file_path, "fuelcapoverrides", "overrides");
         std::string raw_stations = trim_copy_ascii(extract_raw_section(file_path, "gasstations", "stations"));
         if (raw_stations.empty()) {
@@ -659,7 +784,11 @@ namespace gascan {
             name_buf, pos.x, pos.y, pos.z);
         raw_stations += line_buf;
 
-        write_full_ini(file_path, g_config, raw_overrides, raw_stations);
+        if (!write_full_ini(file_path, g_config, raw_overrides, raw_stations)) {
+            g_gas_stations.pop_back();
+            g_cfg_host.log(VISE_LOG_ERROR, "[GasCanRefuel] Failed to save added gas station.");
+            return;
+        }
 
         g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
         g_ini_loaded_once = true;
@@ -689,18 +818,26 @@ namespace gascan {
 
         if (best_idx >= g_gas_stations.size()) return false;
 
-        std::string removed_name = g_gas_stations[best_idx].name;
-        g_gas_stations.erase(g_gas_stations.begin() + static_cast<ptrdiff_t>(best_idx));
-
         std::error_code ec;
         const auto file_path = get_ini_file_path();
+        if (file_path.empty()) return false;
+        const GasStationEntry removed = g_gas_stations[best_idx];
+        const std::string removed_name = removed.name;
+        g_gas_stations.erase(g_gas_stations.begin() + static_cast<ptrdiff_t>(best_idx));
+
         std::string raw_overrides = extract_raw_section(file_path, "fuelcapoverrides", "overrides");
         std::string raw_stations = extract_raw_section(file_path, "gasstations", "stations");
         if (!raw_stations.empty()) {
             raw_stations = remove_station_line_from_block(raw_stations, removed_name);
         }
 
-        write_full_ini(file_path, g_config, raw_overrides, raw_stations);
+        if (!write_full_ini(file_path, g_config, raw_overrides, raw_stations)) {
+            g_gas_stations.insert(
+                g_gas_stations.begin() + static_cast<ptrdiff_t>(best_idx),
+                removed);
+            g_cfg_host.log(VISE_LOG_ERROR, "[GasCanRefuel] Failed to save removed gas station.");
+            return false;
+        }
 
         g_ini_last_write = std::filesystem::last_write_time(file_path, ec);
         g_ini_loaded_once = true;

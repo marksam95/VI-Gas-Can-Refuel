@@ -4,7 +4,7 @@
 
 namespace gascan {
 
-    void init_vise_menu(vise::Host host) noexcept;
+    void init_vise_menu(vise::Host host);
     void tick_vise_menu(const vise::game::NativeInvoker& inv, vise::NativeHandle ped, double dt_sec);
     void shutdown_vise_menu() noexcept;
 

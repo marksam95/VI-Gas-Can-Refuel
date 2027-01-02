@@ -11,7 +11,9 @@
 #include <Windows.h>
 
 #include <cmath>
+#include <array>
 #include <cstdio>
+#include <cstring>
 
 namespace gascan {
 
@@ -25,18 +27,25 @@ namespace gascan {
 
         bool seh_array_contains_tag(uintptr_t arr, uint32_t target_tag) noexcept {
             __try {
-                const uint32_t count = *reinterpret_cast<const uint32_t*>(arr + 0x08u);
-                const uint32_t cap = *reinterpret_cast<const uint32_t*>(arr + 0x0Cu);
-                const uint32_t stride = *reinterpret_cast<const uint32_t*>(arr + 0x10u);
+                if (!is_mem_readable(arr, 0x30u)) return false;
+
+                uint32_t count = 0;
+                uint32_t cap = 0;
+                uint32_t stride = 0;
+                std::memcpy(&count, reinterpret_cast<const void*>(arr + 0x08u), sizeof(count));
+                std::memcpy(&cap, reinterpret_cast<const void*>(arr + 0x0Cu), sizeof(cap));
+                std::memcpy(&stride, reinterpret_cast<const void*>(arr + 0x10u), sizeof(stride));
 
                 if (count == 0u || count > cap || count > 256u || stride != sizeof(uint32_t) ||
                     !is_mem_readable(arr + 0x28u, static_cast<size_t>(count) * sizeof(uint32_t))) {
                     return false;
                 }
 
-                const auto* hashes = reinterpret_cast<const uint32_t*>(arr + 0x28u);
                 for (uint32_t i = 0u; i < count; ++i) {
-                    if (hashes[i] == target_tag) {
+                    uint32_t hash = 0;
+                    std::memcpy(&hash, reinterpret_cast<const void*>(
+                        arr + 0x28u + static_cast<size_t>(i) * sizeof(hash)), sizeof(hash));
+                    if (hash == target_tag) {
                         return true;
                     }
                 }
@@ -55,7 +64,8 @@ namespace gascan {
 
     vise::NativeHandle find_nearest_vehicle(const vise::game::NativeInvoker& inv) noexcept {
         auto last_veh = inv.call<vise::NativeHandle>(vise::natives::PLAYER::GET_PLAYERS_LAST_VEHICLE);
-        if (last_veh.valid()) {
+        if (last_veh.valid() &&
+            inv.call<bool>(vise::natives::ENTITY::DOES_ENTITY_EXIST, last_veh)) {
             return last_veh;
         }
         return {};
@@ -69,8 +79,11 @@ namespace gascan {
             return s_cached_result;
         }
 
-        alignas(16) uint64_t buf[8]{};
-        inv.call<void>(vise::natives::VEHICLE::_GET_ALL_VEHICLE_TAGS, veh, buf);
+        alignas(16) std::array<uint64_t, 8> buf{};
+        if (!inv.invoke_void(vise::natives::VEHICLE::_GET_ALL_VEHICLE_TAGS,
+                veh, buf.data())) {
+            return false;
+        }
 
         const uintptr_t arr = static_cast<uintptr_t>(buf[0]);
         bool is_elec = (arr >= 0x10000u && is_mem_readable(arr, 0x30u))
